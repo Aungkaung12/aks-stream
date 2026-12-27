@@ -36,12 +36,20 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
+import math
 import os
 import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
 import time
 import uuid
+from urllib.parse import urlparse
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -57,9 +65,11 @@ from pydantic import BaseModel, Field, field_validator
 try:  # Firebase is required in production, but the app must still boot
     # (and report degraded health) if it is unavailable/misconfigured.
     import firebase_admin
+    from firebase_admin import auth as fb_auth
     from firebase_admin import credentials, firestore
 except Exception:  # pragma: no cover - import guard
     firebase_admin = None  # type: ignore[assignment]
+    fb_auth = None  # type: ignore[assignment]
     credentials = None  # type: ignore[assignment]
     firestore = None  # type: ignore[assignment]
 
@@ -672,6 +682,17 @@ class VerifyOrderIn(BaseModel):
         return v.strip()
 
 
+class SplitVideoIn(BaseModel):
+    url: str = Field(min_length=8, max_length=4096)
+    partMinutes: int = Field(default=10, ge=1, le=120)
+    title: str = Field(default="", max_length=200)
+
+    @field_validator("url", "title")
+    @classmethod
+    def _strip_split(cls, v: str) -> str:
+        return v.strip()
+
+
 def decode_receipt(raw: str) -> tuple[bytes, str]:
     """Validate + decode a base64 receipt image. Returns (bytes, mime)."""
     text = raw.strip()
@@ -752,6 +773,8 @@ _RATE_LIMITS = {  # (bucket, max requests per 60s per IP)
     "/api/verify-order": 20,
     "/api/payment-webhook": 120,
     "/api/telegram-webhook": 120,
+    "/api/split-video": 5,
+    "/api/split-status": 120,
 }
 _RATE_DEFAULT = 300
 
@@ -1119,6 +1142,286 @@ def _handle_callback(callback: dict[str, Any]) -> dict[str, Any]:
         tg_edit_message(chat_id, message_id, original + suffix, is_caption)
     logger.info("Telegram callback %s order=%s result=%s", action, order_id, result)
     return {"ok": True, "result": result}
+
+
+# --------------------------------------------------------------------------
+# In-app video splitter (owner only): Direct MP4 URL -> FFmpeg parts
+# --------------------------------------------------------------------------
+# Flow: POST /api/split-video starts ONE background job (409 if busy) and
+# returns a jobId; GET /api/split-status?jobId=... reports
+# {stage, percent, message, results}. The source is streamed to /tmp
+# (max 3.5GB), split with FFmpeg stream-copy, each part <=200MB is
+# uploaded to Catbox (free, anonymous) and its direct URL returned.
+# Parts >200MB come back as error entries (use smaller partMinutes).
+# LIMITS: Render free tier disk/RAM is small and ephemeral; a 3GB file
+# needs ~2x its size free on disk at peak (source + parts) and the
+# download + re-upload can take a long time. Only Direct MP4/file URLs
+# work - OK.ru/VK embed links cannot be split.
+
+MAX_SPLIT_BYTES = int(3.5 * 1024 * 1024 * 1024)   # 3.5GB source ceiling
+CATBOX_MAX_BYTES = 200 * 1024 * 1024               # Catbox per-file limit
+MAX_SPLIT_PARTS = 200
+CATBOX_API = "https://catbox.moe/user/api.php"
+
+_split_lock = threading.Lock()
+_split_state: dict[str, Any] = {
+    "jobId": None, "busy": False, "stage": "idle", "percent": 0,
+    "message": "အလုပ်မရှိသေးပါ", "results": [], "error": None,
+    "startedAt": None, "finishedAt": None,
+}
+
+
+def _split_update(**kw: Any) -> None:
+    with _split_lock:
+        _split_state.update(kw)
+
+
+def _require_owner(authorization: Optional[str]) -> None:
+    """Owner-only gate: Firebase ID token whose uid == OWNER_UID."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "Owner Login လိုအပ်ပါတယ် (Authorization Bearer token မပါပါ)")
+    token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(401, "Owner Login လိုအပ်ပါတယ်")
+    if not _ensure_firebase() or fb_auth is None:
+        raise HTTPException(503, "Firebase မချိတ်ရသေးပါ — Server config စစ်ပါ")
+    try:
+        decoded = fb_auth.verify_id_token(token, app=_firebase_app)
+    except Exception:
+        raise HTTPException(401, "Login သက်တမ်းကုန်သွားပါပြီ — ပြန် Login ဝင်ပါ")
+    if decoded.get("uid") != OWNER_UID:
+        raise HTTPException(403, "Owner အကောင့်သာ အသုံးပြုနိုင်ပါတယ်")
+
+
+def _validate_split_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(422, "Direct MP4 Link (http/https) ထည့်ပါ")
+    host = parsed.hostname.lower()
+    if "videoembed" in parsed.path.lower() or host in {
+        "ok.ru", "www.ok.ru", "m.ok.ru", "vk.com", "www.vk.com", "m.vk.com",
+    }:
+        raise HTTPException(
+            422,
+            "OK.ru/VK Embed Link ကို ခွဲလို့မရပါ — Direct MP4 Link လိုပါတယ်",
+        )
+    # Block private/loopback targets (SSRF guard, even for the owner).
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        raise HTTPException(422, "Link ရဲ့ Server ကို ရှာမတွေ့ပါ")
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            raise HTTPException(422, "ဒီ Link ကို လက်မခံပါ")
+    return url
+
+
+def _catbox_upload(path: Path) -> str:
+    """Upload one part to Catbox; returns its direct URL or raises."""
+    last_err = "upload failed"
+    for _attempt in range(2):
+        try:
+            with path.open("rb") as fh:
+                resp = httpx.post(
+                    CATBOX_API,
+                    data={"reqtype": "fileupload"},
+                    files={"fileToUpload": (path.name, fh, "video/mp4")},
+                    timeout=httpx.Timeout(1800.0, connect=30.0),
+                )
+            text = resp.text.strip()
+            if resp.status_code == 200 and text.startswith("http"):
+                return text
+            last_err = f"Catbox HTTP {resp.status_code}: {text[:120]}"
+        except Exception as exc:
+            last_err = type(exc).__name__
+    raise RuntimeError(last_err)
+
+
+def _run_split_job(job_id: str, url: str, part_minutes: int, title: str) -> None:
+    workdir = Path(tempfile.mkdtemp(prefix="aks-split-", dir="/tmp"))
+    results: list[dict[str, Any]] = []
+    try:
+        # 1) Download (streaming, size-capped) --------------------------
+        _split_update(stage="downloading", percent=1,
+                      message="Video ဒေါင်းလုဒ် လုပ်နေတယ်…")
+        source = workdir / "source.mp4"
+        downloaded = 0
+        timeout = httpx.Timeout(120.0, connect=30.0)
+        headers = {"User-Agent": "AKS-STREAM/1.0"}
+        with httpx.stream("GET", url, follow_redirects=True,
+                          timeout=timeout, headers=headers) as resp:
+            if resp.status_code != 200:
+                raise RuntimeError(f"Download မရပါ (HTTP {resp.status_code}) — Direct Link ဟုတ်မဟုတ် စစ်ပါ")
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if "text/html" in ctype:
+                raise RuntimeError("ဒါက Video file မဟုတ်ပါ (web page ဖြစ်နေတယ်) — Direct MP4 Link လိုပါတယ်")
+            total = int(resp.headers.get("content-length") or 0)
+            if total > MAX_SPLIT_BYTES:
+                raise RuntimeError("File က 3.5GB ကျော်နေတယ် — ပိုသေးတဲ့ file သုံးပါ")
+            if total:
+                free = shutil.disk_usage("/tmp").free
+                if free < total * 2 + 200 * 1024 * 1024:
+                    raise RuntimeError(
+                        "Server disk နေရာ မလောက်ပါ "
+                        f"(လွတ် {free // (1024*1024)}MB, လိုအပ် ~{int(total*2/(1024*1024))}MB) — "
+                        "file သေးတာ သုံးပါ သို့မဟုတ် OK.ru Embed သုံးပါ"
+                    )
+            with source.open("wb") as fh:
+                for chunk in resp.iter_bytes(1024 * 1024):
+                    downloaded += len(chunk)
+                    if downloaded > MAX_SPLIT_BYTES:
+                        raise RuntimeError("File က 3.5GB ကျော်နေတယ် — ရပ်လိုက်ပါပြီ")
+                    fh.write(chunk)
+                    if total:
+                        pct = 1 + int(49 * downloaded / total)
+                        _split_update(
+                            percent=pct,
+                            message=f"ဒေါင်းလုဒ် {downloaded//(1024*1024)}MB / {total//(1024*1024)}MB",
+                        )
+                    elif downloaded % (50 * 1024 * 1024) < 1024 * 1024:
+                        _split_update(message=f"ဒေါင်းလုဒ် {downloaded//(1024*1024)}MB…")
+        if downloaded == 0:
+            raise RuntimeError("Download ရတဲ့ file က ဗလာဖြစ်နေတယ်")
+
+        # 2) Probe duration ---------------------------------------------
+        _split_update(stage="probing", percent=52, message="Video ကြာချိန် စစ်နေတယ်…")
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(source)],
+            capture_output=True, text=True, timeout=180,
+        )
+        try:
+            duration = float(probe.stdout.strip())
+        except ValueError:
+            raise RuntimeError("Video file ကို ဖတ်မရပါ — MP4 file ဟုတ်မဟုတ် စစ်ပါ")
+        if duration <= 0:
+            raise RuntimeError("Video ကြာချိန် မတွေ့ပါ")
+        expected = math.ceil(duration / (part_minutes * 60))
+        if expected > MAX_SPLIT_PARTS:
+            raise RuntimeError(
+                f"အပိုင်း {expected} ပိုင်း ဖြစ်သွားမယ် (အများဆုံး {MAX_SPLIT_PARTS}) — "
+                "တစ်ပိုင်းမိနစ် ပိုကြီးတာ ရွေးပါ"
+            )
+
+        # 3) FFmpeg stream-copy split ------------------------------------
+        _split_update(stage="splitting", percent=55,
+                      message=f"အပိုင်း {expected} ပိုင်း ခွဲနေတယ်…")
+        parts_dir = workdir / "parts"
+        parts_dir.mkdir()
+        parts: list[Path] = []
+        for ext in ("mp4", "mkv"):
+            pattern = str(parts_dir / f"part_%03d.{ext}")
+            proc = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                 "-i", str(source),
+                 "-map", "0:v:0", "-map", "0:a?",
+                 "-c", "copy", "-f", "segment",
+                 "-segment_time", str(part_minutes * 60),
+                 "-reset_timestamps", "1", pattern],
+                capture_output=True, text=True, timeout=3600,
+            )
+            parts = sorted(parts_dir.glob(f"part_*.{ext}"))
+            if proc.returncode == 0 and parts:
+                break
+            logger.warning("split to .%s failed: %s", ext,
+                           (proc.stderr or "")[-300:])
+            for p in parts:
+                p.unlink(missing_ok=True)
+            parts = []
+        if not parts:
+            raise RuntimeError("အပိုင်းခွဲမရပါ — Video format ကို စစ်ပါ")
+        source.unlink(missing_ok=True)  # free disk before uploads
+        _split_update(percent=70,
+                      message=f"ခွဲပြီးပြီ ({len(parts)} ပိုင်း) — Upload စမယ်")
+
+        # 4) Upload parts to Catbox ---------------------------------------
+        prefix = title.strip()
+        for i, part_path in enumerate(parts, start=1):
+            size = part_path.stat().st_size
+            size_mb = round(size / (1024 * 1024), 1)
+            part_title = f"{prefix} Part {i}" if prefix else f"Part {i}"
+            _split_update(
+                stage="uploading",
+                percent=70 + int(29 * (i - 1) / len(parts)),
+                message=f"Part {i}/{len(parts)} တင်နေတယ် ({size_mb}MB)…",
+                results=list(results),
+            )
+            if size > CATBOX_MAX_BYTES:
+                results.append({
+                    "part": i, "title": part_title, "url": "",
+                    "sizeMB": size_mb,
+                    "error": f"{size_mb}MB က 200MB ကျော်နေတယ် — တစ်ပိုင်းမိနစ် လျှော့ပြီး ပြန်ခွဲပါ",
+                })
+            else:
+                try:
+                    link = _catbox_upload(part_path)
+                    results.append({"part": i, "title": part_title,
+                                    "url": link, "sizeMB": size_mb})
+                except Exception as exc:
+                    results.append({
+                        "part": i, "title": part_title, "url": "",
+                        "sizeMB": size_mb,
+                        "error": f"Upload မရပါ ({exc}) — ပြန်ကြိုးစားပါ",
+                    })
+            part_path.unlink(missing_ok=True)
+
+        ok_count = sum(1 for r in results if r.get("url"))
+        _split_update(stage="done", percent=100, results=results,
+                      message=f"ပြီးပြီ ✅ {ok_count}/{len(results)} ပိုင်း ရပါတယ်")
+        logger.info("split job %s done: %s/%s parts", job_id, ok_count, len(results))
+    except Exception as exc:
+        logger.warning("split job %s failed: %s", job_id, exc)
+        _split_update(stage="error", error=str(exc), results=results,
+                      message=f"❌ {exc}")
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+        _split_update(busy=False, finishedAt=now_ms())
+
+
+@app.post("/api/split-video")
+def split_video(
+    body: SplitVideoIn,
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Start an owner-only split job. Returns {jobId} immediately."""
+    _require_owner(authorization)
+    url = _validate_split_url(body.url)
+    with _split_lock:
+        if _split_state["busy"]:
+            raise HTTPException(409, "အလုပ်တစ်ခု လုပ်နေဆဲပါ — ပြီးမှ ထပ်စပါ")
+        job_id = uuid.uuid4().hex[:12]
+        _split_state.update({
+            "jobId": job_id, "busy": True, "stage": "queued", "percent": 0,
+            "message": "စတင်နေတယ်…", "results": [], "error": None,
+            "startedAt": now_ms(), "finishedAt": None,
+        })
+    thread = threading.Thread(
+        target=_run_split_job,
+        args=(job_id, url, body.partMinutes, body.title),
+        daemon=True,
+    )
+    thread.start()
+    return {"jobId": job_id, "stage": "queued", "percent": 0,
+            "message": "စတင်နေတယ်…"}
+
+
+@app.get("/api/split-status")
+def split_status(
+    jobId: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Progress + results for the current/last split job (owner only)."""
+    _require_owner(authorization)
+    with _split_lock:
+        state = dict(_split_state)
+        state["results"] = list(_split_state["results"])
+    if jobId and state["jobId"] and jobId != state["jobId"]:
+        raise HTTPException(404, "Job မတွေ့ပါ — Server restart ဖြစ်သွားနိုင်တယ်၊ ပြန်စပါ")
+    return state
 
 
 # --------------------------------------------------------------------------
