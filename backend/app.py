@@ -81,7 +81,7 @@ OWNER_UID = "kTcW3psTxAbiovhTIfdSVI7XR8Q2"  # public Firebase uid, not a secret
 LIFETIME_UNTIL_MS = 253402300799000  # 9999-12-31T23:59:59Z in epoch ms
 DAY_MS = 86_400_000
 MAX_RECEIPT_BYTES = 8 * 1024 * 1024          # ~8 MB decoded receipt limit
-MAX_BODY_BYTES = 20 * 1024 * 1024            # body ceiling (16MB upload chunk + headroom)
+MAX_BODY_BYTES = 12 * 1024 * 1024            # body ceiling (8MB upload chunk + headroom)
 GEMINI_MODEL = "gemini-3-flash-preview"
 GEMINI_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -686,6 +686,8 @@ class UploadInitIn(BaseModel):
     size: int = Field(gt=0)
     partMinutes: int = Field(default=10, ge=1, le=120)
     title: str = Field(default="", max_length=200)
+    durationSec: float = Field(default=0, ge=0, le=86400)  # probed on phone; skips ffprobe
+    smooth720: bool = False  # re-encode 720p CRF28: slower split, smoother playback
 
     @field_validator("filename", "title")
     @classmethod
@@ -1167,7 +1169,7 @@ def _handle_callback(callback: dict[str, Any]) -> dict[str, Any]:
 # Device-upload video splitter (owner only): phone chunks -> FFmpeg parts
 # --------------------------------------------------------------------------
 # Flow: POST /api/upload-init -> POST /api/upload-chunk?uploadId&index
-# (16MB chunks, PARALLEL + out-of-order OK, idempotent retry) ->
+# (8MB chunks, adaptive-parallel + out-of-order OK, idempotent) ->
 # POST /api/upload-finish assembles in order and starts the split job;
 # GET /api/split-status?jobId=... reports {stage, percent, message,
 # results}. Source is split with FFmpeg stream-copy (-c copy, no
@@ -1286,11 +1288,23 @@ _PART_HOSTS = [
 ]
 
 
+def _hosts_for_size(size: int) -> list:
+    """Fastest-likely host first for this part size. Pomf streams direct
+    and takes big parts; Tmpfiles is only usable <=100MB and temporary,
+    so for big parts permanent hosts come before temporary ones."""
+    by_name = {name: (name, fn, tmp) for name, fn, tmp in _PART_HOSTS}
+    if size > 100 * 1024 * 1024:
+        order = ["pomf", "catbox", "0x0", "litterbox"]
+    else:
+        order = ["pomf", "tmpfiles", "catbox", "0x0", "litterbox"]
+    return [by_name[n] for n in order]
+
+
 def _upload_part(path: Path) -> tuple[str, str, bool]:
     """Try hosts in order; returns (url, host, temporary) or raises
     RuntimeError listing every host failure."""
     errors = []
-    for name, fn, temporary in _PART_HOSTS:
+    for name, fn, temporary in _hosts_for_size(path.stat().st_size):
         try:
             url = fn(path)
             logger.info("Part %s uploaded via %s (temporary=%s)",
@@ -1303,20 +1317,25 @@ def _upload_part(path: Path) -> tuple[str, str, bool]:
 
 
 def _split_and_upload(source: Path, workdir: Path, part_minutes: int,
-                      title: str, results: list[dict[str, Any]]) -> None:
-    """Probe -> FFmpeg split -> Catbox upload. Appends to results.
-    Deletes source after splitting to free disk. Raises on hard failure."""
-    # 2) Probe duration ---------------------------------------------
-    _split_update(stage="probing", percent=52, message="Video ကြာချိန် စစ်နေတယ်…")
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(source)],
-        capture_output=True, text=True, timeout=180,
-    )
-    try:
-        duration = float(probe.stdout.strip())
-    except ValueError:
-        raise RuntimeError("Video file ကို ဖတ်မရပါ — MP4 file ဟုတ်မဟုတ် စစ်ပါ")
+                      title: str, results: list[dict[str, Any]],
+                      duration_hint: float = 0,
+                      smooth720: bool = False) -> None:
+    """(Probe) -> single-pass FFmpeg segment split -> host upload.
+    Appends to results. Deletes source after splitting to free disk.
+    Raises on hard failure. duration_hint (from phone) skips ffprobe."""
+    # 2) Duration: trust phone probe, ffprobe only as fallback -------
+    duration = float(duration_hint or 0)
+    if duration <= 0:
+        _split_update(stage="probing", percent=52, message="Video ကြာချိန် စစ်နေတယ်…")
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(source)],
+            capture_output=True, text=True, timeout=180,
+        )
+        try:
+            duration = float(probe.stdout.strip())
+        except ValueError:
+            raise RuntimeError("Video file ကို ဖတ်မရပါ — MP4 file ဟုတ်မဟုတ် စစ်ပါ")
     if duration <= 0:
         raise RuntimeError("Video ကြာချိန် မတွေ့ပါ")
     expected = math.ceil(duration / (part_minutes * 60))
@@ -1326,23 +1345,40 @@ def _split_and_upload(source: Path, workdir: Path, part_minutes: int,
             "တစ်ပိုင်းမိနစ် ပိုကြီးတာ ရွေးပါ"
         )
 
-    # 3) FFmpeg stream-copy split ------------------------------------
+    # 3) Single-pass FFmpeg segment split ----------------------------
+    # Fragmented MP4 (empty_moov first) so playback starts instantly
+    # without waiting for a moov atom at the end of the file — this is
+    # the main anti-buffering fix; +faststart would need a 2nd pass.
     _split_update(stage="splitting", percent=55,
-                  message=f"အပိုင်း {expected} ပိုင်း ခွဲနေတယ်…")
+                  message=f"အပိုင်း {expected} ပိုင်း ခွဲနေတယ်…"
+                          + (" (720p လျှော့နေလို့ ကြာနိုင်တယ်)" if smooth720 else ""))
     parts_dir = workdir / "parts"
     parts_dir.mkdir()
+    if smooth720:
+        codec_args = ["-vf", "scale='min(1280,iw)':-2",
+                      "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+                      "-c:a", "aac", "-b:a", "128k"]
+        exts = ("mp4",)
+    else:
+        codec_args = ["-c", "copy"]
+        exts = ("mp4", "mkv")
     parts: list[Path] = []
-    for ext in ("mp4", "mkv"):
+    for ext in exts:
         pattern = str(parts_dir / f"part_%03d.{ext}")
-        proc = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-             "-i", str(source),
-             "-map", "0:v:0", "-map", "0:a?",
-             "-c", "copy", "-f", "segment",
-             "-segment_time", str(part_minutes * 60),
-             "-reset_timestamps", "1", pattern],
-            capture_output=True, text=True, timeout=3600,
-        )
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+               "-i", str(source),
+               "-map", "0:v:0", "-map", "0:a?",
+               *codec_args,
+               "-avoid_negative_ts", "make_zero",
+               "-f", "segment",
+               "-segment_time", str(part_minutes * 60),
+               "-reset_timestamps", "1"]
+        if ext == "mp4":
+            cmd += ["-segment_format", "mp4",
+                    "-segment_format_options",
+                    "movflags=frag_keyframe+empty_moov+default_base_moof"]
+        cmd.append(pattern)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
         parts = sorted(parts_dir.glob(f"part_*.{ext}"))
         if proc.returncode == 0 and parts:
             break
@@ -1425,7 +1461,7 @@ def split_status(
 # --------------------------------------------------------------------------
 # Phone direct upload (owner only): parallel chunks -> split -> parts
 # --------------------------------------------------------------------------
-# 16MB chunks may arrive OUT OF ORDER (phone sends 4 at once); each is
+# 8MB chunks may arrive OUT OF ORDER (phone adapts 1-4 at once); each is
 # stored by index and assembled in order on finish. Re-sending an
 # already-received index is a safe no-op (idempotent retry).
 # One active upload OR split job at a time (409 otherwise).
@@ -1434,7 +1470,7 @@ def split_status(
 # upload speed ceiling is the phone's internet upload speed and the
 # app must stay open.
 
-UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024  # 16MB chunks, 4 parallel from phone
+UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024  # 8MB chunks; phone adapts 1-4 parallel
 MAX_UPLOAD_BYTES = 3 * 1024 * 1024 * 1024       # 3GB phone upload ceiling
 UPLOAD_ROOT = Path("/tmp/uploads")
 UPLOAD_TTL_SECONDS = 6 * 3600
@@ -1505,7 +1541,9 @@ def upload_init(
         _uploads[upload_id] = {
             "id": upload_id, "dir": up_dir, "filename": body.filename,
             "size": body.size, "partMinutes": body.partMinutes,
-            "title": body.title, "received": 0, "receivedChunks": set(),
+            "title": body.title, "durationSec": body.durationSec,
+            "smooth720": body.smooth720,
+            "received": 0, "receivedChunks": set(),
             "createdAt": time.time(), "finishing": False,
         }
         up = _uploads[upload_id]
@@ -1520,7 +1558,7 @@ async def upload_chunk(
     index: int,
     authorization: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
-    """Receive one raw 16MB chunk (owner only). Chunks may arrive out
+    """Receive one raw 8MB chunk (owner only). Chunks may arrive out
     of order (parallel upload); re-sending a received index is a safe
     no-op returning current progress."""
     _require_owner(authorization)
@@ -1594,7 +1632,9 @@ def _run_uploaded_split_job(job_id: str, up: dict[str, Any]) -> None:
                 chunk_path.unlink(missing_ok=True)
         if source.stat().st_size != up["size"]:
             raise RuntimeError("ပေါင်းပြီးသား file size မကိုက်ပါ — အစက ပြန်တင်ပါ")
-        _split_and_upload(source, workdir, up["partMinutes"], up["title"], results)
+        _split_and_upload(source, workdir, up["partMinutes"], up["title"], results,
+                          duration_hint=up.get("durationSec", 0),
+                          smooth720=bool(up.get("smooth720")))
         ok_count = sum(1 for r in results if r.get("url"))
         _split_update(stage="done", percent=100, results=results,
                       message=f"ပြီးပြီ ✅ {ok_count}/{len(results)} ပိုင်း ရပါတယ်")
