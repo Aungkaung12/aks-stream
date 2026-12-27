@@ -7,13 +7,15 @@ Frontend = GitHub Pages (Free) · Backend = Render (Free) · Database/Auth = Fir
 AKS-STREAM/
 ├── (root)/        → GitHub Pages သို့ တင်ရန် (index.html, style.css, app.js, manifest.json, sw.js, icons/)
 ├── backend/         → Render သို့ Deploy ရန် (app.py, requirements.txt, Dockerfile, .env.example)
-└── firestore.rules  → Firebase Console တွင် Publish ရန်
+├── firestore.rules  → Firebase Console တွင် Publish ရန်
+└── storage.rules    → Firebase Storage Rules တွင် Publish ရန်
 ```
 
 ## ၁။ Firebase ပြင်ဆင်ရန်
 1. Firebase Console → project `aks-stream` → **Authentication → Sign-in method → Email/Password ကို Enable** လုပ်ပါ။
 2. **Firestore Database** ဖန်တီးပါ (Production mode)။
 3. Firestore → **Rules** tab တွင် `firestore.rules` ဖိုင်ထဲက စာအားလုံး ကူးထည့်ပြီး **Publish** လုပ်ပါ။
+3b. **Storage** ကို ဖွင့်ပါ (Get started) ပြီးလျှင် Storage → **Rules** tab တွင် `storage.rules` ဖိုင်ထဲက စာအားလုံး ကူးထည့်ပြီး **Publish** လုပ်ပါ။ ဒါမှ Owner Panel က Thumbnail ပုံနဲ့ Video ဖိုင် တိုက်ရိုက်တင်လို့ရမည်။ (Free quota: သိမ်းဆည်းမှု ~5GB, တစ်နေ့ download ~1GB — ကျော်လျှင် OK.ru/VK Embed Link သုံးပါ။)
 4. Owner အကောင့်ကို App ထဲမှ ပုံမှန် Sign Up ဖြင့် ဖောက်ပါ။ Owner Panel သည် သတ်မှတ်ထားသော Owner UID နှင့် ကိုက်ညီမှသာ ပေါ်မည် (ကုဒ်ထဲတွင် password မပါပါ)။
 
 ## ၂။ Frontend (GitHub Pages)
@@ -52,7 +54,7 @@ https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<service>.onrender.co
 ## ၆။ အသုံးပြုပုံ အကျဉ်း
 - User: Username + Password (၆ လုံးအထက်) ဖြင့်သာ အကောင့်ဖောက်ရုံ။ အကောင့်တစ်ခုကို ဖုန်း ၁ လုံးတည်းသာ ဝင်နိုင်သည်။
 - VIP 1 / VIP 2 သီးခြား Lock; ဈေးနှုန်း App ထဲ VIP Hub တွင်ကြည့်ပါ။ ငွေလွှဲပြေစာ Screenshot တင်ရုံဖြင့် Auto-Verify (Transaction ID ရိုက်စရာမလို)။
-- Owner Panel: ဇာတ်ကား/အပိုင်းထည့်-ပြင်-ဖျက်၊ Episode Splitter၊ Settings၊ User VIP သက်တမ်း၊ Order Approve/Reject။
+- Owner Panel: ဇာတ်ကား/အပိုင်းထည့်-ပြင်-ဖျက်၊ Episode Splitter၊ Settings၊ User VIP သက်တမ်း၊ Order Approve/Reject။ Series form တွင် **🖼 Thumbnail ပုံတင်ရန်** ခလုတ်၊ Episode row တိုင်းတွင် **📤 Video တင်ရန်** ခလုတ် ပါပြီး တင်ပြီးလျှင် Link အလိုအလျောက် ဖြည့်ပေးသည် (Link ကိုယ်တိုင်ထည့်ခြင်းလည်း ရသေးသည်)။
 - Offline: Direct Link အပိုင်းများကို အပိုင်း ၂၀၀ အထိ ဒေါင်းပြီး PIN ဖြင့် သိမ်းကြည့်နိုင်။
 
 ## သတိပြုရန်

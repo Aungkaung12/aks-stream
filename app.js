@@ -13,6 +13,8 @@ const firebaseConfig = {
 firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 const db = firebase.firestore();
+let storage = null;
+try { storage = firebase.storage(); } catch(e) { storage = null; }
 const FV = firebase.firestore.FieldValue;
 
 const PLANS = [
@@ -764,6 +766,121 @@ function planExpiry(plan, fromMs) {
   return d.getTime();
 }
 
+/* ---------- Owner uploads (Firebase Storage) ---------- */
+const _uploadTasks = {};
+function safeFileName(name) {
+  return String(name || 'file').replace(/[^\w.\-]+/g, '_').slice(-80);
+}
+function uploadToStorage(file, folder, key, onProgress) {
+  return new Promise((resolve, reject) => {
+    if (!storage) { reject(new Error('storage-not-ready')); return; }
+    const path = folder + '/' + Date.now() + '-' + safeFileName(file.name);
+    const task = storage.ref().child(path).put(file, {contentType: file.type || undefined});
+    _uploadTasks[key] = task;
+    task.on('state_changed',
+      snap => { if (onProgress) onProgress(snap.totalBytes ? Math.round(snap.bytesTransferred / snap.totalBytes * 100) : 0); },
+      err => { delete _uploadTasks[key]; reject(err); },
+      async () => {
+        delete _uploadTasks[key];
+        try { resolve(await task.snapshot.ref.getDownloadURL()); }
+        catch(e) { reject(e); }
+      });
+  });
+}
+function cancelUpload(key) {
+  const t = _uploadTasks[key];
+  if (t) { t.cancel(); toast('Upload ရပ်လိုက်ပြီ'); }
+}
+function compressImageToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const scale = Math.min(1, 600 / img.width);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('image-read-failed')); };
+    img.src = url;
+  });
+}
+async function onPosterFile(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const preview = $('sfPosterPreview'), bar = $('sfPosterProgress'), status = $('sfPosterStatus');
+  preview.src = URL.createObjectURL(file);
+  preview.classList.remove('hidden');
+  bar.classList.remove('hidden');
+  bar.querySelector('i').style.width = '0%';
+  status.textContent = '📤 Poster တင်နေတယ်... 0%';
+  try {
+    const url = await uploadToStorage(file, 'posters', 'poster', pct => {
+      bar.querySelector('i').style.width = pct + '%';
+      status.textContent = '📤 Poster တင်နေတယ်... ' + pct + '%';
+    });
+    $('sfPoster').value = url;
+    preview.src = url;
+    status.textContent = '✅ Poster တင်ပြီးပြီ';
+    toast('✅ Poster တင်ပြီးပြီ');
+  } catch(e) {
+    if (e && e.code === 'storage/canceled') { status.textContent = 'Upload ရပ်လိုက်ပြီ'; return; }
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      $('sfPoster').value = dataUrl;
+      preview.src = dataUrl;
+      status.textContent = '⚠ Storage တင်မရလို့ ပုံကို ချုံ့ပြီး တိုက်ရိုက်သိမ်းထားတယ်';
+      toast('⚠ Storage မရလို့ ပုံကို ချုံ့သိမ်းထားတယ်');
+    } catch(e2) {
+      status.textContent = '❌ Poster တင်မရပါ — URL ကိုယ်တိုင် ထည့်ပါ';
+      toast('❌ Poster တင်မရပါ');
+    }
+  } finally {
+    bar.classList.add('hidden');
+    input.value = '';
+  }
+}
+async function onEpVideoFile(input, i) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  if (file.size > 500 * 1024 * 1024 &&
+      !confirm('⚠ Video က 500MB ကျော်နေတယ် (' + Math.round(file.size/1024/1024) + 'MB)။ တင်တာ ကြာမယ်၊ Storage နေရာလည်း အများကြီး ကုန်မယ်။ ဆက်တင်မလား?')) {
+    input.value = '';
+    return;
+  }
+  const row = input.closest('[data-ep-row]');
+  const box = row.querySelector('.upload-box');
+  const bar = box.querySelector('.progress'), status = box.querySelector('.upload-status');
+  const cancelBtn = box.querySelector('.upload-cancel');
+  const key = 'ep' + i;
+  bar.classList.remove('hidden');
+  cancelBtn.classList.remove('hidden');
+  bar.querySelector('i').style.width = '0%';
+  status.textContent = '📤 Video တင်နေတယ်... 0%';
+  try {
+    const url = await uploadToStorage(file, 'videos', key, pct => {
+      bar.querySelector('i').style.width = pct + '%';
+      status.textContent = '📤 Video တင်နေတယ်... ' + pct + '%';
+    });
+    row.querySelector('[data-f="direct1"]').value = url;
+    status.textContent = '✅ Video တင်ပြီးပြီ — Server 1 link ဖြည့်ပြီးပြီ';
+    toast('✅ Video တင်ပြီးပြီ');
+  } catch(e) {
+    if (e && e.code === 'storage/canceled') status.textContent = 'Upload ရပ်လိုက်ပြီ';
+    else {
+      status.textContent = '❌ Video တင်မရပါ — Link ကိုယ်တိုင် ထည့်လို့ရပါတယ်';
+      toast('❌ Video တင်မရပါ: ' + (e.message || e.code || ''));
+    }
+  } finally {
+    bar.classList.add('hidden');
+    cancelBtn.classList.add('hidden');
+    input.value = '';
+  }
+}
+
 /* ---------- Owner Panel (UID-gated) ---------- */
 let ownerCurrentTab = 'series';
 let editingSeriesId = null;   // null = new
@@ -780,7 +897,14 @@ function epRowHtml(ep, i) {
     <div><label>Tier</label><select data-f="tier">
       ${['free','vip1','vip2'].map(t=>`<option value="${t}" ${ep.tier===t?'selected':''}>${t.toUpperCase()}</option>`).join('')}</select></div>
     <div><label>Embed URL</label><input data-f="embed" value="${esc(ep.embed||'')}" placeholder="https://..."></div>
-    <div><label>Direct MP4 Server 1</label><input data-f="direct1" value="${esc(ep.direct1||'')}" placeholder="https://...mp4"></div>
+    <div><label>Direct MP4 Server 1</label><input data-f="direct1" value="${esc(ep.direct1||'')}" placeholder="https://...mp4">
+      <div class="upload-box" style="margin-top:6px">
+        <button type="button" class="btn btn-gold btn-sm" onclick="this.nextElementSibling.click()">📤 Video တင်ရန်</button>
+        <input type="file" accept="video/*" class="hidden" onchange="onEpVideoFile(this,${i})">
+        <button type="button" class="btn btn-danger btn-sm upload-cancel hidden" onclick="cancelUpload('ep${i}')">✕ ရပ်ရန်</button>
+        <div class="progress hidden"><i style="width:0%"></i></div>
+        <div class="muted upload-status"></div>
+      </div></div>
     <div><label>Direct MP4 Server 2</label><input data-f="direct2" value="${esc(ep.direct2||'')}" placeholder="https://...mp4"></div>
     <div style="display:flex;align-items:flex-end;gap:8px;padding-bottom:12px">
       <button class="btn btn-ghost btn-sm" onclick="moveEp(${i},-1)">↑</button>
@@ -826,7 +950,13 @@ function editSeries(id) {
     <h3 style="margin-top:0">${id ? 'Series ပြင်ရန်' : 'Series အသစ်'}</h3>
     <label>Title</label><input id="sfTitle" value="${esc(s.title)}">
     <label>Description</label><textarea id="sfDesc" rows="3">${esc(s.desc||'')}</textarea>
-    <label>Poster URL</label><input id="sfPoster" value="${esc(s.poster||'')}" placeholder="https://...">
+    <label>Poster (Thumbnail)</label>
+    <img id="sfPosterPreview" src="${esc(s.poster||'')}" alt="" class="${s.poster?'':'hidden'}" style="width:110px;height:150px;object-fit:cover;border-radius:12px;border:1px solid var(--gold);display:block;margin-bottom:8px">
+    <button type="button" class="btn btn-gold btn-sm" onclick="$('sfPosterFile').click()">🖼 Thumbnail ပုံတင်ရန်</button>
+    <input type="file" id="sfPosterFile" accept="image/*" class="hidden" onchange="onPosterFile(this)">
+    <div id="sfPosterProgress" class="progress hidden"><i style="width:0%"></i></div>
+    <div id="sfPosterStatus" class="muted"></div>
+    <label>Poster URL (ပုံတင်ရင် အလိုအလျောက် ဖြည့်မယ်)</label><input id="sfPoster" value="${esc(s.poster||'')}" placeholder="https://...">
     <div class="form-grid">
       <div><label>Category</label><select id="sfCategory">
         <option value="2d" ${s.category==='2d'?'selected':''}>2D Donghua</option>

@@ -1,0 +1,40 @@
+rules_version = '2';
+
+// AKS STREAM Firebase Storage rules.
+// - Anyone can read (posters/videos are public streaming content).
+// - Only the owner account can upload/delete.
+// - Only image/video files, max 2GB per file.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isOwner() {
+      return request.auth != null
+        && request.auth.uid == 'kTcW3psTxAbiovhTIfdSVI7XR8Q2';
+    }
+
+    function isMedia() {
+      return request.resource.contentType.matches('image/.*')
+        || request.resource.contentType.matches('video/.*');
+    }
+
+    function sizeOk() {
+      return request.resource.size < 2 * 1024 * 1024 * 1024;
+    }
+
+    match /posters/{file} {
+      allow read: if true;
+      allow write: if isOwner() && isMedia() && sizeOk();
+    }
+
+    match /videos/{file} {
+      allow read: if true;
+      allow write: if isOwner() && isMedia() && sizeOk();
+    }
+
+    match /{allPaths=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+  }
+}
