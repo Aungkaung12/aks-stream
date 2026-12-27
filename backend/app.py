@@ -23,10 +23,9 @@ downloaded and split locally with FFmpeg (`-c copy`, segment muxer) into
 SPLIT_MINUTES parts, and a draft `series` document is created in
 Firestore. LIMITATION: there is no free/object storage attached to this
 service, so the split files stay on the container's local (ephemeral)
-disk and are NOT publicly reachable. The draft's episode embed/direct
-links are intentionally left empty for the owner to fill in from the
-Owner Panel after uploading the parts somewhere. The owner is notified
-of exactly that in Telegram.
+disk and are NOT publicly reachable. Episodes are published only via
+the Owner Panel device-upload flow (📱 Video တင်ရန်); the owner is
+notified of exactly that in Telegram.
 """
 
 from __future__ import annotations
@@ -36,21 +35,19 @@ import base64
 import binascii
 import hashlib
 import hmac
-import ipaddress
 import json
 import logging
 import math
 import os
 import re
 import shutil
-import socket
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
-from urllib.parse import urlparse
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -84,7 +81,7 @@ OWNER_UID = "kTcW3psTxAbiovhTIfdSVI7XR8Q2"  # public Firebase uid, not a secret
 LIFETIME_UNTIL_MS = 253402300799000  # 9999-12-31T23:59:59Z in epoch ms
 DAY_MS = 86_400_000
 MAX_RECEIPT_BYTES = 8 * 1024 * 1024          # ~8 MB decoded receipt limit
-MAX_BODY_BYTES = 12 * 1024 * 1024            # hard request-body ceiling
+MAX_BODY_BYTES = 20 * 1024 * 1024            # body ceiling (16MB upload chunk + headroom)
 GEMINI_MODEL = "gemini-3-flash-preview"
 GEMINI_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -682,16 +679,6 @@ class VerifyOrderIn(BaseModel):
         return v.strip()
 
 
-class SplitVideoIn(BaseModel):
-    url: str = Field(min_length=8, max_length=4096)
-    partMinutes: int = Field(default=10, ge=1, le=120)
-    title: str = Field(default="", max_length=200)
-
-    @field_validator("url", "title")
-    @classmethod
-    def _strip_split(cls, v: str) -> str:
-        return v.strip()
-
 
 class UploadInitIn(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
@@ -789,7 +776,6 @@ _RATE_LIMITS = {  # (bucket, max requests per 60s per IP)
     "/api/verify-order": 20,
     "/api/payment-webhook": 120,
     "/api/telegram-webhook": 120,
-    "/api/split-video": 5,
     "/api/split-status": 120,
     "/api/upload-init": 10,
     "/api/upload-chunk": 900,
@@ -1165,18 +1151,19 @@ def _handle_callback(callback: dict[str, Any]) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------
-# In-app video splitter (owner only): Direct MP4 URL -> FFmpeg parts
+# Device-upload video splitter (owner only): phone chunks -> FFmpeg parts
 # --------------------------------------------------------------------------
-# Flow: POST /api/split-video starts ONE background job (409 if busy) and
-# returns a jobId; GET /api/split-status?jobId=... reports
-# {stage, percent, message, results}. The source is streamed to /tmp
-# (max 3.5GB), split with FFmpeg stream-copy, each part <=200MB is
-# uploaded to Catbox (free, anonymous) and its direct URL returned.
-# Parts >200MB come back as error entries (use smaller partMinutes).
+# Flow: POST /api/upload-init -> POST /api/upload-chunk?uploadId&index
+# (16MB chunks, PARALLEL + out-of-order OK, idempotent retry) ->
+# POST /api/upload-finish assembles in order and starts the split job;
+# GET /api/split-status?jobId=... reports {stage, percent, message,
+# results}. Source is split with FFmpeg stream-copy (-c copy, no
+# re-encode); each part <=200MB is uploaded to Catbox (free, anonymous)
+# 3-at-a-time in parallel and its direct URL returned. Parts >200MB
+# come back as error entries (use smaller partMinutes).
 # LIMITS: Render free tier disk/RAM is small and ephemeral; a 3GB file
-# needs ~2x its size free on disk at peak (source + parts) and the
-# download + re-upload can take a long time. Only Direct MP4/file URLs
-# work - OK.ru/VK embed links cannot be split.
+# needs ~2x its size free on disk at peak (source + parts). Upload
+# speed ceiling is the phone's internet upload speed.
 
 MAX_SPLIT_BYTES = int(3.5 * 1024 * 1024 * 1024)   # 3.5GB source ceiling
 CATBOX_MAX_BYTES = 200 * 1024 * 1024               # Catbox per-file limit
@@ -1212,32 +1199,6 @@ def _require_owner(authorization: Optional[str]) -> None:
     if decoded.get("uid") != OWNER_UID:
         raise HTTPException(403, "Owner အကောင့်သာ အသုံးပြုနိုင်ပါတယ်")
 
-
-def _validate_split_url(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise HTTPException(422, "Direct MP4 Link (http/https) ထည့်ပါ")
-    host = parsed.hostname.lower()
-    if "videoembed" in parsed.path.lower() or host in {
-        "ok.ru", "www.ok.ru", "m.ok.ru", "vk.com", "www.vk.com", "m.vk.com",
-    }:
-        raise HTTPException(
-            422,
-            "OK.ru/VK Embed Link ကို ခွဲလို့မရပါ — Direct MP4 Link လိုပါတယ်",
-        )
-    # Block private/loopback targets (SSRF guard, even for the owner).
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError:
-        raise HTTPException(422, "Link ရဲ့ Server ကို ရှာမတွေ့ပါ")
-    for info in infos:
-        try:
-            ip = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            continue
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-            raise HTTPException(422, "ဒီ Link ကို လက်မခံပါ")
-    return url
 
 
 def _catbox_upload(path: Path) -> str:
@@ -1316,124 +1277,53 @@ def _split_and_upload(source: Path, workdir: Path, part_minutes: int,
     _split_update(percent=70,
                   message=f"ခွဲပြီးပြီ ({len(parts)} ပိုင်း) — Upload စမယ်")
 
-    # 4) Upload parts to Catbox ---------------------------------------
+    # 4) Upload parts to Catbox (3 in parallel) ---------------------
     prefix = title.strip()
-    for i, part_path in enumerate(parts, start=1):
+    ordered: list[Optional[dict[str, Any]]] = [None] * len(parts)
+    done_count = 0
+    done_lock = threading.Lock()
+
+    def _upload_one(i: int, part_path: Path) -> None:
+        nonlocal done_count
         size = part_path.stat().st_size
         size_mb = round(size / (1024 * 1024), 1)
         part_title = f"{prefix} Part {i}" if prefix else f"Part {i}"
-        _split_update(
-            stage="uploading",
-            percent=70 + int(29 * (i - 1) / len(parts)),
-            message=f"Part {i}/{len(parts)} တင်နေတယ် ({size_mb}MB)…",
-            results=list(results),
-        )
         if size > CATBOX_MAX_BYTES:
-            results.append({
+            entry = {
                 "part": i, "title": part_title, "url": "",
                 "sizeMB": size_mb,
-                "error": f"{size_mb}MB က 200MB ကျော်နေတယ် — တစ်ပိုင်းမိနစ် လျှော့ပြီး ပြန်ခွဲပါ",
-            })
+                "error": f"{size_mb}MB က 200MB ကျော်နေတယ် — တစ်ပိုင်းမိနစ် လျှော့ပြီး ပြန်တင်ပါ",
+            }
         else:
             try:
                 link = _catbox_upload(part_path)
-                results.append({"part": i, "title": part_title,
-                                "url": link, "sizeMB": size_mb})
+                entry = {"part": i, "title": part_title,
+                         "url": link, "sizeMB": size_mb}
             except Exception as exc:
-                results.append({
+                entry = {
                     "part": i, "title": part_title, "url": "",
                     "sizeMB": size_mb,
                     "error": f"Upload မရပါ ({exc}) — ပြန်ကြိုးစားပါ",
-                })
+                }
         part_path.unlink(missing_ok=True)
+        ordered[i - 1] = entry
+        with done_lock:
+            done_count += 1
+            finished = done_count
+        _split_update(
+            stage="uploading",
+            percent=70 + int(29 * finished / len(parts)),
+            message=f"အပိုင်းတွေ တင်နေတယ်… {finished}/{len(parts)} ပိုင်း ပြီးပြီ",
+            results=[r for r in ordered if r is not None],
+        )
 
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(_upload_one, i, part_path)
+                   for i, part_path in enumerate(parts, start=1)]
+        for fut in as_completed(futures):
+            fut.result()  # surface unexpected worker errors
+    results.extend(r for r in ordered if r is not None)
 
-
-def _run_split_job(job_id: str, url: str, part_minutes: int, title: str) -> None:
-    workdir = Path(tempfile.mkdtemp(prefix="aks-split-", dir="/tmp"))
-    results: list[dict[str, Any]] = []
-    try:
-        # 1) Download (streaming, size-capped) --------------------------
-        _split_update(stage="downloading", percent=1,
-                      message="Video ဒေါင်းလုဒ် လုပ်နေတယ်…")
-        source = workdir / "source.mp4"
-        downloaded = 0
-        timeout = httpx.Timeout(120.0, connect=30.0)
-        headers = {"User-Agent": "AKS-STREAM/1.0"}
-        with httpx.stream("GET", url, follow_redirects=True,
-                          timeout=timeout, headers=headers) as resp:
-            if resp.status_code != 200:
-                raise RuntimeError(f"Download မရပါ (HTTP {resp.status_code}) — Direct Link ဟုတ်မဟုတ် စစ်ပါ")
-            ctype = (resp.headers.get("content-type") or "").lower()
-            if "text/html" in ctype:
-                raise RuntimeError("ဒါက Video file မဟုတ်ပါ (web page ဖြစ်နေတယ်) — Direct MP4 Link လိုပါတယ်")
-            total = int(resp.headers.get("content-length") or 0)
-            if total > MAX_SPLIT_BYTES:
-                raise RuntimeError("File က 3.5GB ကျော်နေတယ် — ပိုသေးတဲ့ file သုံးပါ")
-            if total:
-                free = shutil.disk_usage("/tmp").free
-                if free < total * 2 + 200 * 1024 * 1024:
-                    raise RuntimeError(
-                        "Server disk နေရာ မလောက်ပါ "
-                        f"(လွတ် {free // (1024*1024)}MB, လိုအပ် ~{int(total*2/(1024*1024))}MB) — "
-                        "file သေးတာ သုံးပါ သို့မဟုတ် OK.ru Embed သုံးပါ"
-                    )
-            with source.open("wb") as fh:
-                for chunk in resp.iter_bytes(1024 * 1024):
-                    downloaded += len(chunk)
-                    if downloaded > MAX_SPLIT_BYTES:
-                        raise RuntimeError("File က 3.5GB ကျော်နေတယ် — ရပ်လိုက်ပါပြီ")
-                    fh.write(chunk)
-                    if total:
-                        pct = 1 + int(49 * downloaded / total)
-                        _split_update(
-                            percent=pct,
-                            message=f"ဒေါင်းလုဒ် {downloaded//(1024*1024)}MB / {total//(1024*1024)}MB",
-                        )
-                    elif downloaded % (50 * 1024 * 1024) < 1024 * 1024:
-                        _split_update(message=f"ဒေါင်းလုဒ် {downloaded//(1024*1024)}MB…")
-        if downloaded == 0:
-            raise RuntimeError("Download ရတဲ့ file က ဗလာဖြစ်နေတယ်")
-
-        _split_and_upload(source, workdir, part_minutes, title, results)
-        ok_count = sum(1 for r in results if r.get("url"))
-        _split_update(stage="done", percent=100, results=results,
-                      message=f"ပြီးပြီ ✅ {ok_count}/{len(results)} ပိုင်း ရပါတယ်")
-        logger.info("split job %s done: %s/%s parts", job_id, ok_count, len(results))
-    except Exception as exc:
-        logger.warning("split job %s failed: %s", job_id, exc)
-        _split_update(stage="error", error=str(exc), results=results,
-                      message=f"❌ {exc}")
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-        _split_update(busy=False, finishedAt=now_ms())
-
-
-@app.post("/api/split-video")
-def split_video(
-    body: SplitVideoIn,
-    authorization: Optional[str] = Header(default=None),
-) -> dict[str, Any]:
-    """Start an owner-only split job. Returns {jobId} immediately."""
-    _require_owner(authorization)
-    url = _validate_split_url(body.url)
-    with _split_lock:
-        if _split_state["busy"]:
-            raise HTTPException(409, "အလုပ်တစ်ခု လုပ်နေဆဲပါ — ပြီးမှ ထပ်စပါ")
-        job_id = uuid.uuid4().hex[:12]
-        _split_state.update({
-            "jobId": job_id, "busy": True, "stage": "queued", "percent": 0,
-            "message": "စတင်နေတယ်…", "results": [], "error": None,
-            "startedAt": now_ms(), "finishedAt": None,
-        })
-    thread = threading.Thread(
-        target=_run_split_job,
-        args=(job_id, url, body.partMinutes, body.title),
-        daemon=True,
-    )
-    thread.start()
-    return {"jobId": job_id, "stage": "queued", "percent": 0,
-            "message": "စတင်နေတယ်…"}
 
 
 @app.get("/api/split-status")
@@ -1452,18 +1342,18 @@ def split_status(
 
 
 # --------------------------------------------------------------------------
-# Phone direct upload (owner only): chunked upload -> split -> Catbox parts
+# Phone direct upload (owner only): parallel chunks -> split -> parts
 # --------------------------------------------------------------------------
-# Flow: POST /api/upload-init -> POST /api/upload-chunk?uploadId&index
-# (raw 8MB chunks, sequential, resumable from last acked chunk) ->
-# POST /api/upload-finish assembles the file and starts the same split
-# pipeline as /api/split-video (poll /api/split-status with returned
-# jobId). One active upload OR split job at a time (409 otherwise).
+# 16MB chunks may arrive OUT OF ORDER (phone sends 4 at once); each is
+# stored by index and assembled in order on finish. Re-sending an
+# already-received index is a safe no-op (idempotent retry).
+# One active upload OR split job at a time (409 otherwise).
 # LIMITS: max 3GB source; Render free disk is ephemeral/small, so a
 # 3GB upload + parts may exceed disk and fail with a clear message;
-# upload speed is the phone's internet speed and the app must stay open.
+# upload speed ceiling is the phone's internet upload speed and the
+# app must stay open.
 
-UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024  # 16MB chunks, 4 parallel from phone
 MAX_UPLOAD_BYTES = 3 * 1024 * 1024 * 1024       # 3GB phone upload ceiling
 UPLOAD_ROOT = Path("/tmp/uploads")
 UPLOAD_TTL_SECONDS = 6 * 3600
@@ -1497,14 +1387,20 @@ def _get_upload(upload_id: str) -> dict[str, Any]:
     return up
 
 
+def _chunk_count(up: dict[str, Any]) -> int:
+    return math.ceil(up["size"] / UPLOAD_CHUNK_BYTES)
+
+
 def _upload_progress(up: dict[str, Any]) -> dict[str, Any]:
-    received = up["received"]
+    with _upload_lock:
+        received = up["received"]
+        indexes = sorted(up["receivedChunks"])
     return {
         "uploadId": up["id"], "received": received, "size": up["size"],
         "percent": int(100 * received / up["size"]) if up["size"] else 100,
-        "nextIndex": up["nextIndex"], "chunkSize": UPLOAD_CHUNK_BYTES,
+        "chunkSize": UPLOAD_CHUNK_BYTES, "chunkCount": _chunk_count(up),
+        "receivedChunks": indexes,
     }
-
 
 @app.post("/api/upload-init")
 def upload_init(
@@ -1528,7 +1424,7 @@ def upload_init(
         _uploads[upload_id] = {
             "id": upload_id, "dir": up_dir, "filename": body.filename,
             "size": body.size, "partMinutes": body.partMinutes,
-            "title": body.title, "received": 0, "nextIndex": 0,
+            "title": body.title, "received": 0, "receivedChunks": set(),
             "createdAt": time.time(), "finishing": False,
         }
         up = _uploads[upload_id]
@@ -1543,28 +1439,32 @@ async def upload_chunk(
     index: int,
     authorization: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
-    """Receive one raw chunk (owner only). Sequential + idempotent retry
-    of the last chunk is safe: re-sending an already-acked index just
-    returns current progress."""
+    """Receive one raw 16MB chunk (owner only). Chunks may arrive out
+    of order (parallel upload); re-sending a received index is a safe
+    no-op returning current progress."""
     _require_owner(authorization)
     up = _get_upload(uploadId)
     if up.get("finishing"):
         raise HTTPException(409, "Upload ပြီးဆုံးနေပြီ — စောင့်ပါ")
-    if index < up["nextIndex"]:
-        return _upload_progress(up)  # already have it (retry after timeout)
-    if index > up["nextIndex"]:
-        raise HTTPException(409, f"Chunk အစဉ် မှားနေတယ် — {up['nextIndex']} ကနေ ပြန်ပို့ပါ")
+    count = _chunk_count(up)
+    if index < 0 or index >= count:
+        raise HTTPException(422, f"Chunk index မမှန်ပါ ({index}/{count})")
     data = await request.body()
-    expected = min(UPLOAD_CHUNK_BYTES, up["size"] - up["received"])
+    expected = min(UPLOAD_CHUNK_BYTES, up["size"] - index * UPLOAD_CHUNK_BYTES)
     if len(data) != expected:
         raise HTTPException(422, f"Chunk size မမှန်ပါ ({len(data)} != {expected}) — ပြန်ပို့ပါ")
-    chunk_path = up["dir"] / f"chunk_{index:06d}"
-    chunk_path.write_bytes(data)
     with _upload_lock:
-        up["received"] += len(data)
-        up["nextIndex"] += 1
+        already = index in up["receivedChunks"]
+    if not already:
+        chunk_path = up["dir"] / f"chunk_{index:06d}"
+        tmp_path = up["dir"] / f"chunk_{index:06d}.{uuid.uuid4().hex[:8]}.tmp"
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, chunk_path)  # atomic; duplicate races are harmless
+        with _upload_lock:
+            if index not in up["receivedChunks"]:
+                up["receivedChunks"].add(index)
+                up["received"] += len(data)
     return _upload_progress(up)
-
 
 @app.post("/api/upload-cancel")
 def upload_cancel(
@@ -1603,10 +1503,10 @@ def _run_uploaded_split_job(job_id: str, up: dict[str, Any]) -> None:
         if free < up["size"] * 2 + 200 * 1024 * 1024:
             raise RuntimeError(
                 "Server disk နေရာ မလောက်ပါ "
-                f"(လွတ် {free // (1024*1024)}MB) — file သေးတာ သုံးပါ သို့မဟုတ် OK.ru Embed သုံးပါ"
+                f"(လွတ် {free // (1024*1024)}MB) — file သေးတာ သုံးပါ"
             )
         with source.open("wb") as out:
-            for i in range(up["nextIndex"]):
+            for i in range(_chunk_count(up)):
                 chunk_path = up["dir"] / f"chunk_{i:06d}"
                 with chunk_path.open("rb") as fh:
                     shutil.copyfileobj(fh, out, 1024 * 1024)
@@ -1640,7 +1540,7 @@ def upload_finish(
     /api/split-status polling (owner only)."""
     _require_owner(authorization)
     up = _get_upload(body.uploadId)
-    if up["received"] != up["size"]:
+    if up["received"] != up["size"] or len(up["receivedChunks"]) != _chunk_count(up):
         raise HTTPException(
             422,
             f"Upload မပြည့်သေးပါ ({up['received']}/{up['size']} bytes) — ဆက်တင်ပါ",
@@ -1684,10 +1584,9 @@ def _create_series_draft(title: str, part_files: list[str],
     episodes = [
         {
             "title": f"Part {i}",
-            "embed": "",
             "direct1": "",
-            "direct2": "",
             "tier": "vip1",
+            "order": i - 1,
         }
         for i in range(1, len(part_files) + 1)
     ]
@@ -1840,8 +1739,8 @@ async def run_telethon_worker() -> None:
                 "⚠️ Parts are split on the server's local disk only - "
                 "there is no free storage attached, so they are not "
                 "publicly reachable. Upload the parts to your host, "
-                "then fill each episode's embed/direct links (and the "
-                "poster) in the Owner Panel and publish the draft."
+                "then re-upload the video from your device in the Owner "
+                "Panel (📱 Video တင်ရန်) to publish the parts."
             )
             logger.info("Telethon draft %s created with %d parts",
                         series_id, len(parts))
