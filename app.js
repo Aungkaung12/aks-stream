@@ -517,7 +517,8 @@ function renderPlayer() {
   let media = '';
   const src = ep.direct1 || ep.direct2 || '';
   if (src) {
-    media = `<video id="playerVideo" src="${esc(src)}" controls playsinline></video>`;
+    media = `<video id="playerVideo" src="${esc(src)}" controls playsinline preload="auto"></video>
+      <div id="bufferIndicator" class="buffer-indicator hidden">⏳ Buffer လုပ်နေတယ်…</div>`;
   } else if (ep.embed) {
     media = `<div class="empty" style="padding:48px 20px;text-align:center">
            <div style="font-size:44px">📱</div>
@@ -558,6 +559,36 @@ function renderPlayer() {
     });
     v.addEventListener('pause', () => updateHistoryPos(s.id, ep.id, Math.floor(v.currentTime)));
     v.addEventListener('ended', () => { updateHistoryPos(s.id, ep.id, 0); playEpisode(currentEpIndex + 1); });
+    // Buffering: show indicator; if stalled >8s, reload at same position
+    // (host range-request hiccups often clear on a fresh connection).
+    let stallTimer = null, stallRetries = 0;
+    const bufEl = $('bufferIndicator');
+    const clearStall = () => { if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      if (bufEl) bufEl.classList.add('hidden'); };
+    const onStall = () => {
+      if (v.paused || v.ended) return;
+      if (bufEl) bufEl.classList.remove('hidden');
+      if (stallTimer) return;
+      stallTimer = setTimeout(() => {
+        stallTimer = null;
+        if (v.paused || v.ended || stallRetries >= 3) return;
+        stallRetries += 1;
+        const pos = v.currentTime, rate = v.playbackRate;
+        toast('⏳ လိုင်း ပြန်ချိတ်နေတယ်…');
+        v.addEventListener('loadedmetadata', function once() {
+          v.removeEventListener('loadedmetadata', once);
+          try { v.currentTime = pos; } catch {}
+          v.playbackRate = rate;
+          v.play().catch(()=>{});
+        });
+        v.load();
+      }, 8000);
+    };
+    v.addEventListener('waiting', onStall);
+    v.addEventListener('stalled', onStall);
+    v.addEventListener('playing', () => { stallRetries = 0; clearStall(); });
+    v.addEventListener('canplay', clearStall);
+    v.addEventListener('pause', clearStall);
   }
 }
 function setRatio(r) { playerRatio = r; renderPlayer(); }
@@ -1040,7 +1071,7 @@ async function deleteSeries(id) {
 
 /* 📱 Device video upload (only way to add episodes):
    pick file -> duration/size -> minutes per part -> live parts preview
-   -> series + tier -> parallel chunk upload (16MB x 4) -> server split
+   -> series + tier -> adaptive chunk upload (8MB, 1-4 lanes) -> server split
    (-c copy) -> parts auto-saved as episodes to the selected series. */
 let splitJobId = null, splitPollTimer = null, splitResults = [], splitLastState = null;
 let splitTarget = null;      // {seriesId, tier, jobId} captured at upload start
@@ -1100,6 +1131,11 @@ function ownerSplitter() {
         ${['free','vip1','vip2'].map(t=>`<option value="${t}" ${t==='vip1'?'selected':''}>${t.toUpperCase()}</option>`).join('')}</select></div>
     </div>
     <div id="phPreview" class="muted" style="margin:6px 0 10px;line-height:1.7"></div>
+    <label style="display:flex;gap:10px;align-items:flex-start;line-height:1.6;margin:0 0 12px;cursor:pointer">
+      <input type="checkbox" id="phSmooth" style="width:22px;height:22px;flex:none;margin-top:2px">
+      <span>ကြည့်ရချောမွေ့အောင် <b>720p လျှော့မယ်</b><br>
+      <span class="muted">အဝိုင်းလည်တာ သက်သာမယ်၊ ဒါပေမယ့် အပိုင်းခွဲချိန် ပိုကြာမယ်။ မဖွင့်ရင် မူရင်း Quality အတိုင်း မြန်မြန်ခွဲမယ်။</span></span>
+    </label>
     <div class="row gap">
       <button id="phBtn" class="btn btn-gold flex1" style="min-height:54px;font-weight:900" onclick="startPhoneUpload()">📤 တင်ရန် စပါ</button>
       <button id="phPauseBtn" class="btn btn-ghost hidden" onclick="togglePhonePause()">⏸ ရပ်ထား</button>
@@ -1223,11 +1259,13 @@ async function startPhoneUpload() {
   try {
     const resp = await fetch(splitBackend() + '/api/upload-init', {
       method:'POST', headers: await phoneAuthHeaders(true),
-      body: JSON.stringify({filename: file.name, size: file.size, partMinutes, title})
+      body: JSON.stringify({filename: file.name, size: file.size, partMinutes, title,
+        durationSec: phMeta.duration || 0,
+        smooth720: !!($('phSmooth') && $('phSmooth').checked)})
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
-    const chunkSize = data.chunkSize || 16*1024*1024;
+    const chunkSize = data.chunkSize || 8*1024*1024;
     const totalChunks = data.chunkCount || Math.ceil(file.size / chunkSize);
     const already = new Set(data.receivedChunks || []);
     phState = {
@@ -1235,6 +1273,8 @@ async function startPhoneUpload() {
       queue: Array.from({length: totalChunks}, (_, i) => i).filter(i => !already.has(i)),
       acked: already, ackedBytes: 0, inflight: new Map(), xhrs: new Set(),
       paused: false, canceled: false, samples: [], pct: 0, text: '',
+      concurrency: 2, maxConcurrency: 4, inFlight: 0, kick: null,
+      adaptMark: null, prevSpeed: 0,
       seriesId, tier, title, partMinutes
     };
     already.forEach(i => { phState.ackedBytes += Math.min(chunkSize, file.size - i*chunkSize); });
@@ -1263,7 +1303,7 @@ function phProgressTick(st) {
     : eta >= 60 ? Math.ceil(eta/60) + ' မိနစ်' : eta + ' စက္ကန့်';
   const pct = Math.floor(100 * sent / st.file.size);
   updatePhoneUi(pct,
-    `📤 ${pct}% · ${fmtBytes(sent)} / ${fmtBytes(st.file.size)} · ${fmtBytes(speed)}/s · ကျန် ~${etaText}`,
+    `📤 ${pct}% · ${fmtBytes(sent)} / ${fmtBytes(st.file.size)} · ${fmtBytes(speed)}/s · လမ်း ${st.concurrency} ခု · ကျန် ~${etaText}`,
     true);
 }
 
@@ -1312,6 +1352,10 @@ async function uploadChunkWithRetry(st, index) {
     } catch(e) {
       if (st.canceled || e.message === 'canceled') throw e;
       lastErr = e;
+      // Error = link/server saturated: back off a lane and cap re-probing.
+      st.concurrency = Math.max(1, st.concurrency - 1);
+      st.maxConcurrency = Math.max(1, st.concurrency);
+      st.prevSpeed = 0; st.adaptMark = null;
       updatePhoneUi(st.pct || 0,
         `⏳ လိုင်း ပြတ်သွားတယ် — ပြန်ကြိုးစားနေတယ် (${attempt + 1}/6)…`, true);
       await new Promise(r => setTimeout(r, Math.min(8000, 1000 * 2 ** attempt)));
@@ -1320,20 +1364,56 @@ async function uploadChunkWithRetry(st, index) {
   throw lastErr || new Error('upload failed');
 }
 
+/* Adaptive lanes: start 2, probe up to 4 only while aggregate speed
+   holds/improves; if speed drops >15% after adding a lane (Render free
+   throttling), drop a lane and cap there. 4 fixed 16MB lanes saturated
+   the free backend and made total speed WORSE (~1MB/s vs 3.9MB/s). */
+function phAdapt(st) {
+  const now = Date.now(), sent = phSentBytes(st);
+  if (!st.adaptMark) { st.adaptMark = {t: now, bytes: sent}; return; }
+  const dt = (now - st.adaptMark.t) / 1000;
+  if (dt < 4) return;
+  const speed = (sent - st.adaptMark.bytes) / dt;
+  st.adaptMark = {t: now, bytes: sent};
+  if (st.queue.length <= st.concurrency) return;  // nearly done, don't probe
+  if (st.prevSpeed && speed < st.prevSpeed * 0.85 && st.concurrency > 1) {
+    st.concurrency -= 1;
+    st.maxConcurrency = st.concurrency;  // don't re-probe into the throttle
+    st.prevSpeed = 0;
+  } else {
+    if (st.concurrency < st.maxConcurrency &&
+        (!st.prevSpeed || speed >= st.prevSpeed * 0.95)) st.concurrency += 1;
+    st.prevSpeed = speed;
+  }
+  if (st.kick) st.kick();
+}
+
 async function runPhoneUpload() {
   const st = phState; if (!st) return;
-  const CONCURRENCY = 4;
   let failure = null;
-  async function worker() {
-    while (!st.canceled && !failure) {
-      if (st.paused) { await new Promise(r => setTimeout(r, 400)); continue; }
-      const index = st.queue.shift();
-      if (index === undefined) return;
-      try { await uploadChunkWithRetry(st, index); }
-      catch(e) { if (!st.canceled) failure = e; return; }
-    }
-  }
-  await Promise.all(Array.from({length: CONCURRENCY}, worker));
+  await new Promise(resolveAll => {
+    const launch = () => {
+      while (!st.canceled && !failure && !st.paused &&
+             st.inFlight < st.concurrency && st.queue.length) {
+        const index = st.queue.shift();
+        st.inFlight += 1;
+        uploadChunkWithRetry(st, index)
+          .then(() => phAdapt(st))
+          .catch(e => { if (!st.canceled) failure = e; })
+          .finally(() => {
+            st.inFlight -= 1;
+            if (st.canceled || failure ||
+                (st.queue.length === 0 && st.inFlight === 0)) resolveAll();
+            else launch();
+          });
+      }
+      if (st.canceled || failure ||
+          (st.queue.length === 0 && st.inFlight === 0)) resolveAll();
+    };
+    st.kick = launch;  // pause/resume + adapt re-enter here
+    launch();
+  });
+  st.kick = null;
   if (st.canceled) return;
   if (failure || st.acked.size < st.totalChunks) {
     updatePhoneUi(st.pct || 0,
@@ -1418,7 +1498,7 @@ function togglePhonePause() {
   if (phState.paused) {
     const st = $('phStatus');
     if (st) st.textContent = '⏸ ရပ်ထားတယ် — လုပ်နေဆဲ chunk တွေ ပြီးရင် ရပ်မယ်၊ ▶ ဆက်တင် နှိပ်ရင် ဆက်တင်မယ်';
-  }
+  } else if (phState.kick) phState.kick();
 }
 async function cancelPhoneUpload() {
   if (!phState) return;
@@ -1426,6 +1506,7 @@ async function cancelPhoneUpload() {
   const st = phState;
   st.canceled = true;
   st.xhrs.forEach(xhr => { try { xhr.abort(); } catch {} });
+  if (st.kick) st.kick();
   phState = null;
   updatePhoneUi(0, 'Upload ဖျက်လိုက်ပြီ', false);
   try {
