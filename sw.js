@@ -1,6 +1,6 @@
-const CACHE = 'aks-stream-v3-20261228d';
+const CACHE = 'aks-stream-v3-20261228e';
 const IMG_CACHE = 'aks-stream-images-v1';
-const SHELL = ['./', 'index.html', 'style.css?v=20261228d', 'app.js?v=20261228d', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png'];
+const SHELL = ['./', 'index.html', 'style.css?v=20261228e', 'app.js?v=20261228e', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

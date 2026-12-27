@@ -371,6 +371,20 @@ async function armDeviceLock(user) {
 function updateAuthUI() {
   $('authBtn').textContent = currentUser ? (userDoc?.username || 'Account') : 'ဝင်ရန်';
   $('ownerBtn').classList.toggle('hidden', !isOwner());
+  listenPendingOrders();
+}
+let _ordersUnsub = null;
+function listenPendingOrders() {
+  if (!isOwner() || _ordersUnsub) return;
+  _ordersUnsub = db.collection('orders').where('status','==','pending')
+    .onSnapshot(snap => {
+      const badge = $('ordersBadge');
+      if (badge) {
+        badge.textContent = snap.size;
+        badge.classList.toggle('hidden', snap.size === 0);
+      }
+      if (snap.size > 0 && currentView === 'owner' && ownerCurrentTab === 'orders') ownerOrders();
+    }, err => console.warn('orders badge', err));
 }
 auth.onAuthStateChanged(async user => {
   currentUser = user;
@@ -809,27 +823,45 @@ async function submitCheckout() {
   if (!receiptBase64) { err.textContent = 'Receipt ပုံ တင်ပါ'; return; }
   const payload = {uid: currentUser.uid, username: userDoc?.username || '', plan: checkoutPlan.id,
     method: checkoutMethod, senderName, receiptBase64};
-  $('coSubmit').disabled = true; $('coSubmit').textContent = 'စစ်ဆေးနေသည်...';
+  $('coSubmit').disabled = true;
+  $('coSubmit').innerHTML = '⏳ ပြေစာ ရပြီ၊ စစ်နေတယ်...';
+  err.textContent = '⏳ ပြေစာ ရပြီ၊ စစ်နေတယ်... (Server နိုးဖို့ ၁ မိနစ်လောက် ကြာနိုင်တယ်)';
+  let orderCreated = false;
   try {
-    const backend = (settings.backendUrl || '').replace(/\/+$/,'');
-    if (backend) {
-      const res = await fetch(backend + '/api/verify-order', {
-        method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
-      });
-      const data = await res.json().catch(()=>({}));
-      if (data.status === 'approved') { toast('🎉 VIP Unlock ပြီးပါပြီ!'); closeModal('checkoutModal'); renderVip(); return; }
-      if (data.status === 'rejected') { err.textContent = data.message || 'Receipt မကိုက်ညီပါ။ ပြန်စစ်ပါ။'; return; }
-      toast(data.message || '⏳ Pending — Owner စစ်ပြီးမှ Unlock ဖြစ်မည်'); closeModal('checkoutModal'); return;
-    }
-    throw new Error('no-backend');
-  } catch (e) {
-    // No backend / unreachable: save pending order to Firestore for owner review
+    // 1) Always create the pending order in Firestore FIRST so the
+    // receipt is never lost even if the backend is asleep/slow.
+    const orderRef = await db.collection('orders').add(
+      {...payload, price: checkoutPlan.price, status:'pending', createdAt: Date.now()});
+    orderCreated = true;
+    // 2) Ask backend to auto-verify (90s timeout for Render wake-up).
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 90000);
+    let data = {};
     try {
-      await db.collection('orders').add({...payload, price: checkoutPlan.price, status:'pending', createdAt: Date.now()});
-      toast('⏳ Order တင်ပြီးပြီ — Owner အတည်ပြုပြီးမှ VIP ရမည်');
+      const res = await fetch(splitBackend() + '/api/verify-order', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({...payload, orderId: orderRef.id}),
+        signal: ctrl.signal
+      });
+      data = await res.json().catch(()=>({}));
+    } finally { clearTimeout(timer); }
+    if (data.status === 'approved') {
+      toast(data.message || '🎉 VIP Unlock ပြီးပါပြီ!');
+      closeModal('checkoutModal'); renderVip(); return;
+    }
+    if (data.status === 'rejected') {
+      err.textContent = data.message || '❌ Receipt မကိုက်ညီပါ။ ပြန်စစ်ပြီး ထပ်တင်ပါ။';
+      return;
+    }
+    toast(data.message || '⏳ ပြေစာ ရပြီ — Owner စစ်ပြီးမှ VIP Unlock ဖြစ်မယ်');
+    closeModal('checkoutModal');
+  } catch (e) {
+    if (orderCreated) {
+      // Backend slow/unreachable but order is saved pending.
+      toast('⏳ ပြေစာ ရပြီ — Owner စစ်ပြီးမှ VIP Unlock ဖြစ်မယ်');
       closeModal('checkoutModal');
-    } catch (e2) {
-      err.textContent = 'Order တင်မရပါ။ အင်တာနက် စစ်ပြီး ပြန်ကြိုးစားပါ။';
+    } else {
+      err.textContent = '❌ ပြေစာ တင်မရပါ။ အင်တာနက် စစ်ပြီး ပြန်ကြိုးစားပါ။';
     }
   } finally { $('coSubmit').disabled = false; $('coSubmit').textContent = '⚡ Instant Unlock'; }
 }
@@ -1136,11 +1168,11 @@ function updatePhPreview() {
   const est = phPartsEstimate();
   if (!est) { el.textContent = ''; return; }
   let html = `စုစုပေါင်း <b>${est.totalMin} မိနစ်</b> → တစ်ပိုင်း ${est.mins} မိနစ် ခွဲရင် <b>${est.parts} ပိုင်း</b> ထွက်မယ် (တစ်ပိုင်း ~${est.partMB.toFixed(0)}MB)`;
-  if (est.partMB > 200) {
+  if (est.partMB > 400) {
     const f = $('phFile').files[0];
     const bytesPerMin = f.size / (phMeta.duration / 60);
-    const maxMins = Math.max(1, Math.floor(195 * 1048576 / bytesPerMin));
-    html += `<br>⚠ တစ်ပိုင်း 200MB ကျော်နိုင်တယ် — တစ်ပိုင်း မိနစ်ကို <b>${maxMins} မိနစ်</b> လောက် လျှော့ရွေးပါ`;
+    const maxMins = Math.max(1, Math.floor(390 * 1048576 / bytesPerMin));
+    html += `<br>⚠ တစ်ပိုင်း Host limit ကျော်နိုင်တယ် — တစ်ပိုင်း မိနစ်ကို <b>${maxMins} မိနစ်</b> လောက် လျှော့ရွေးပါ`;
   }
   el.innerHTML = html;
 }
@@ -1184,8 +1216,8 @@ async function startPhoneUpload() {
   const partMinutes = Math.max(1, Math.min(120, Number($('phMinutes').value) || 10));
   const title = $('phTitle').value.trim();
   const est = phPartsEstimate();
-  if (est && est.partMB > 200 &&
-      !confirm(`တစ်ပိုင်း ~${est.partMB.toFixed(0)}MB ဖြစ်နိုင်ပြီး 200MB ကျော်ရင် အဲဒီအပိုင်း မရနိုင်ပါ။ ဒီအတိုင်း ဆက်တင်မလား?`)) return;
+  if (est && est.partMB > 400 &&
+      !confirm(`တစ်ပိုင်း ~${est.partMB.toFixed(0)}MB ဖြစ်နိုင်ပြီး Host limit ကျော်ရင် အဲဒီအပိုင်း မရနိုင်ပါ။ ဒီအတိုင်း ဆက်တင်မလား?`)) return;
   splitResults = []; splitSavedJobId = null; renderSplitResults();
   updatePhoneUi(0, '⏳ Server နဲ့ ချိတ်နေတယ်… (အိပ်နေရင် စက္ကန့် ၅၀ လောက် ကြာနိုင်တယ်)', true);
   try {
