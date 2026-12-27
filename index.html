@@ -3,14 +3,14 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0d0b38">
+<meta name="theme-color" content="#0a0a12">
 <meta name="description" content="AKS STREAM — Donghua, AI Anime, VIP">
 <title>AKS STREAM</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+Myanmar:wght@400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -83,7 +83,7 @@
   <section id="view-ai" class="view">
     <div class="hud-head">
       <h1 class="grad-text">AI ANIME NEURAL STREAM // HUD</h1>
-      <p class="muted" style="margin:6px 0 12px">AI ဖြင့် ဖန်တီးထားသော Anime ဇာတ်လမ်းတွဲများ</p>
+      <p class="muted" style="margin:8px 0 14px">AI ဖြင့် ဖန်တီးထားသော Anime ဇာတ်လမ်းတွဲများ</p>
       <div class="row gap wrap">
         <button class="btn btn-gold btn-sm" onclick="renderAI()">⚡ AI အသစ်များ</button>
         <button class="btn btn-cyan btn-sm" onclick="go('vip')">👑 VVIP PASS</button>
@@ -103,7 +103,7 @@
   <section id="view-offline" class="view">
     <div class="hud-head">
       <h1 class="grad-text">AKS OFFLINE VAULT</h1>
-      <p class="muted" style="margin:6px 0 12px">⬇️ အပိုင်း ၂၀၀ ထိ Download ပြီး အင်တာနက်မလိုဘဲ ကြည့်ရန် · 2GB+ သိမ်းနိုင်သည်</p>
+      <p class="muted" style="margin:8px 0 14px">⬇️ အပိုင်း ၂၀၀ ထိ Download ပြီး အင်တာနက်မလိုဘဲ ကြည့်ရန် · 2GB+ သိမ်းနိုင်သည်</p>
       <div class="row gap wrap">
         <span class="pill cyan">🔐 PIN Lock</span>
         <span class="pill ghost">🌐 Website</span>
@@ -144,8 +144,8 @@
   <!-- VIP HUB -->
   <section id="view-vip" class="view">
     <div class="page-title center">
-      <p style="letter-spacing:3px;font-weight:900;color:var(--cyan)">PREMIUM STREAMING EXPERIENCE</p>
-      <h1 class="grad-text" style="font-size:34px">👑 AKS VIP CLUB</h1>
+      <p style="letter-spacing:3px;font-weight:800;font-size:11px;color:var(--faint);margin:0">PREMIUM STREAMING EXPERIENCE</p>
+      <h1 class="grad-text" style="font-size:32px;margin:8px 0 4px">👑 AKS VIP CLUB</h1>
       <p>VIP1 / VIP2 — ကြိုက်ရာရွေးပါ</p>
     </div>
     <div class="wait-banner">⏳ ငွေလွှဲပြီး Receipt တင်ပါ — Instant Unlock ဖြင့် ၃–၅ စက္ကန့်အတွင်း စစ်ပေးမည်</div>
@@ -167,7 +167,7 @@
     <div id="historyList"></div>
     <div id="historyEmpty" class="empty hidden">History မရှိသေးပါ။</div>
     <div class="card center" style="margin-top:26px">
-      <img src="icons/icon-192.png" alt="" style="width:76px;height:76px;border-radius:20px;box-shadow:0 0 24px rgba(255,46,136,.55)">
+      <img src="icons/icon-192.png" alt="" style="width:76px;height:76px;border-radius:20px;border:1px solid var(--border2)">
       <h2 class="grad-text" style="margin:10px 0 2px">AKS STREAM</h2>
       <p class="muted">မြန်မာစာတန်းထိုး Donghua & AI Anime</p>
       <div class="stats-grid">
