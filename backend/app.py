@@ -707,9 +707,22 @@ def decode_receipt(raw: str) -> tuple[bytes, str]:
 # --------------------------------------------------------------------------
 
 
+def _register_telegram_webhook() -> None:
+    """Point the bot webhook at this service (idempotent, best-effort)."""
+    if not _env("TELEGRAM_BOT_TOKEN"):
+        return
+    base = _env("PUBLIC_BASE_URL") or "https://aks-stream-api.onrender.com"
+    payload: dict[str, Any] = {"url": base.rstrip("/") + "/api/telegram-webhook"}
+    if _env("WEBHOOK_SECRET"):
+        payload["secret_token"] = _env("WEBHOOK_SECRET")
+    if _bot_api("setWebhook", json=payload):
+        logger.info("Telegram webhook registered")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _ensure_firebase()
+    _register_telegram_webhook()
     task: Optional[asyncio.Task] = None
     if telethon_enabled():
         task = asyncio.create_task(run_telethon_worker())
