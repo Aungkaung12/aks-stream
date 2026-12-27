@@ -13,8 +13,6 @@ const firebaseConfig = {
 firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 const db = firebase.firestore();
-let storage = null;
-try { storage = firebase.storage(); } catch(e) { storage = null; }
 const FV = firebase.firestore.FieldValue;
 
 const PLANS = [
@@ -766,30 +764,33 @@ function planExpiry(plan, fromMs) {
   return d.getTime();
 }
 
-/* ---------- Owner uploads (Firebase Storage) ---------- */
-const _uploadTasks = {};
-function safeFileName(name) {
-  return String(name || 'file').replace(/[^\w.\-]+/g, '_').slice(-80);
-}
-function uploadToStorage(file, folder, key, onProgress) {
-  return new Promise((resolve, reject) => {
-    if (!storage) { reject(new Error('storage-not-ready')); return; }
-    const path = folder + '/' + Date.now() + '-' + safeFileName(file.name);
-    const task = storage.ref().child(path).put(file, {contentType: file.type || undefined});
-    _uploadTasks[key] = task;
-    task.on('state_changed',
-      snap => { if (onProgress) onProgress(snap.totalBytes ? Math.round(snap.bytesTransferred / snap.totalBytes * 100) : 0); },
-      err => { delete _uploadTasks[key]; reject(err); },
-      async () => {
-        delete _uploadTasks[key];
-        try { resolve(await task.snapshot.ref.getDownloadURL()); }
-        catch(e) { reject(e); }
-      });
-  });
-}
+/* ---------- Owner uploads (free: thumbnail data-URL + Catbox video) ---------- */
+const _uploadXhrs = {};
 function cancelUpload(key) {
-  const t = _uploadTasks[key];
-  if (t) { t.cancel(); toast('Upload ရပ်လိုက်ပြီ'); }
+  const xhr = _uploadXhrs[key];
+  if (xhr) { xhr.abort(); toast('Upload ရပ်လိုက်ပြီ'); }
+}
+function uploadVideoToCatbox(file, key, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    _uploadXhrs[key] = xhr;
+    xhr.open('POST', 'https://catbox.moe/user/api.php');
+    xhr.upload.onprogress = e => {
+      if (onProgress && e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100));
+    };
+    xhr.onload = () => {
+      delete _uploadXhrs[key];
+      const text = (xhr.responseText || '').trim();
+      if (xhr.status >= 200 && xhr.status < 300 && /^https?:\/\//.test(text)) resolve(text);
+      else reject(new Error('catbox-' + xhr.status));
+    };
+    xhr.onerror = () => { delete _uploadXhrs[key]; reject(new Error('network')); };
+    xhr.onabort = () => { delete _uploadXhrs[key]; const e = new Error('canceled'); e.code = 'canceled'; reject(e); };
+    const fd = new FormData();
+    fd.append('reqtype', 'fileupload');
+    fd.append('fileToUpload', file);
+    xhr.send(fd);
+  });
 }
 function compressImageToDataUrl(file) {
   return new Promise((resolve, reject) => {
@@ -797,12 +798,19 @@ function compressImageToDataUrl(file) {
     const url = URL.createObjectURL(file);
     img.onload = () => {
       URL.revokeObjectURL(url);
-      const scale = Math.min(1, 600 / img.width);
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL('image/jpeg', 0.8));
+      let width = img.width, quality = 0.8, dataUrl = '';
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const scale = Math.min(1, 600 / width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * Math.min(1, width / img.width)));
+        canvas.height = Math.max(1, Math.round(img.height * (canvas.width / img.width)));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length <= 200 * 1024) break;
+        width = Math.round(width * 0.8);
+        quality = Math.max(0.5, quality - 0.1);
+      }
+      resolve(dataUrl);
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('image-read-failed')); };
     img.src = url;
@@ -815,29 +823,18 @@ async function onPosterFile(input) {
   preview.src = URL.createObjectURL(file);
   preview.classList.remove('hidden');
   bar.classList.remove('hidden');
-  bar.querySelector('i').style.width = '0%';
-  status.textContent = '📤 Poster တင်နေတယ်... 0%';
+  bar.querySelector('i').style.width = '50%';
+  status.textContent = '🖼 ပုံကို ချုံ့နေတယ်...';
   try {
-    const url = await uploadToStorage(file, 'posters', 'poster', pct => {
-      bar.querySelector('i').style.width = pct + '%';
-      status.textContent = '📤 Poster တင်နေတယ်... ' + pct + '%';
-    });
-    $('sfPoster').value = url;
-    preview.src = url;
-    status.textContent = '✅ Poster တင်ပြီးပြီ';
-    toast('✅ Poster တင်ပြီးပြီ');
+    const dataUrl = await compressImageToDataUrl(file);
+    bar.querySelector('i').style.width = '100%';
+    $('sfPoster').value = dataUrl;
+    preview.src = dataUrl;
+    status.textContent = '✅ Thumbnail တင်ပြီးပြီ';
+    toast('✅ Thumbnail တင်ပြီးပြီ');
   } catch(e) {
-    if (e && e.code === 'storage/canceled') { status.textContent = 'Upload ရပ်လိုက်ပြီ'; return; }
-    try {
-      const dataUrl = await compressImageToDataUrl(file);
-      $('sfPoster').value = dataUrl;
-      preview.src = dataUrl;
-      status.textContent = '⚠ Storage တင်မရလို့ ပုံကို ချုံ့ပြီး တိုက်ရိုက်သိမ်းထားတယ်';
-      toast('⚠ Storage မရလို့ ပုံကို ချုံ့သိမ်းထားတယ်');
-    } catch(e2) {
-      status.textContent = '❌ Poster တင်မရပါ — URL ကိုယ်တိုင် ထည့်ပါ';
-      toast('❌ Poster တင်မရပါ');
-    }
+    status.textContent = '❌ ပုံတင်မရပါ — Poster URL ကိုယ်တိုင် ထည့်ပါ';
+    toast('❌ ပုံတင်မရပါ');
   } finally {
     bar.classList.add('hidden');
     input.value = '';
@@ -846,8 +843,8 @@ async function onPosterFile(input) {
 async function onEpVideoFile(input, i) {
   const file = input.files && input.files[0];
   if (!file) return;
-  if (file.size > 500 * 1024 * 1024 &&
-      !confirm('⚠ Video က 500MB ကျော်နေတယ် (' + Math.round(file.size/1024/1024) + 'MB)။ တင်တာ ကြာမယ်၊ Storage နေရာလည်း အများကြီး ကုန်မယ်။ ဆက်တင်မလား?')) {
+  if (file.size > 200 * 1024 * 1024) {
+    alert('⚠ Video က 200MB ကျော်နေတယ် (' + Math.round(file.size/1024/1024) + 'MB)။ Free တင်လို့ မရပါ — OK.ru မှာ တင်ပြီး Embed Link ထည့်ပါ။');
     input.value = '';
     return;
   }
@@ -861,7 +858,7 @@ async function onEpVideoFile(input, i) {
   bar.querySelector('i').style.width = '0%';
   status.textContent = '📤 Video တင်နေတယ်... 0%';
   try {
-    const url = await uploadToStorage(file, 'videos', key, pct => {
+    const url = await uploadVideoToCatbox(file, key, pct => {
       bar.querySelector('i').style.width = pct + '%';
       status.textContent = '📤 Video တင်နေတယ်... ' + pct + '%';
     });
@@ -869,10 +866,10 @@ async function onEpVideoFile(input, i) {
     status.textContent = '✅ Video တင်ပြီးပြီ — Server 1 link ဖြည့်ပြီးပြီ';
     toast('✅ Video တင်ပြီးပြီ');
   } catch(e) {
-    if (e && e.code === 'storage/canceled') status.textContent = 'Upload ရပ်လိုက်ပြီ';
+    if (e && e.code === 'canceled') status.textContent = 'Upload ရပ်လိုက်ပြီ';
     else {
-      status.textContent = '❌ Video တင်မရပါ — Link ကိုယ်တိုင် ထည့်လို့ရပါတယ်';
-      toast('❌ Video တင်မရပါ: ' + (e.message || e.code || ''));
+      status.textContent = '❌ Video တင်မရပါ — OK.ru/VK Embed Link ကိုယ်တိုင် ထည့်ပါ';
+      toast('❌ Video တင်မရပါ — OK.ru/VK Link သုံးပါ');
     }
   } finally {
     bar.classList.add('hidden');
@@ -903,7 +900,7 @@ function epRowHtml(ep, i) {
         <input type="file" accept="video/*" class="hidden" onchange="onEpVideoFile(this,${i})">
         <button type="button" class="btn btn-danger btn-sm upload-cancel hidden" onclick="cancelUpload('ep${i}')">✕ ရပ်ရန်</button>
         <div class="progress hidden"><i style="width:0%"></i></div>
-        <div class="muted upload-status"></div>
+        <div class="muted">200MB ထိ Free တင်လို့ရတယ်၊ ပိုကြီးရင် OK.ru Link သုံးပါ</div><div class="muted upload-status"></div>
       </div></div>
     <div><label>Direct MP4 Server 2</label><input data-f="direct2" value="${esc(ep.direct2||'')}" placeholder="https://...mp4"></div>
     <div style="display:flex;align-items:flex-end;gap:8px;padding-bottom:12px">
