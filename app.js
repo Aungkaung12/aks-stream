@@ -31,9 +31,9 @@ const PLANS = [
 const LIFETIME = 4102444800000; // 2100-01-01
 const DEFAULT_SETTINGS = {kpayNumber:'',kpayName:'',waveNumber:'',waveName:'',adImage:'',adLink:'',adText:'',backendUrl:'',showPurchasePopup:true,spotlightIds:[]};
 const SAMPLE = [
-  {id:'sample1',sample:true,title:'SAMPLE — နဂါးဘုရင် ပြန်လည်မွေးဖွား',desc:'SAMPLE data — Owner Panel မှ အစစ်ထည့်ပါ။ 3D Donghua နမူနာ။',poster:'',category:'3d',tier:'vip1',spotlight:true,freeLimit:2,views:9820,createdAt:Date.now()-864e5,episodes:[1,2,3,4,5,6].map((n,i)=>({id:'s1e'+n,title:'အပိုင်း '+n,embed:'',direct1:'',direct2:'',tier:i<2?'free':'vip1',order:i}))},
-  {id:'sample2',sample:true,title:'SAMPLE — ကောင်းကင်ဓား 2D',desc:'SAMPLE data — 2D Donghua နမူနာ။',poster:'',category:'2d',tier:'free',spotlight:true,freeLimit:10,views:7540,createdAt:Date.now()-1728e5,episodes:[1,2,3,4].map((n,i)=>({id:'s2e'+n,title:'အပိုင်း '+n,embed:'',direct1:'',direct2:'',tier:'free',order:i}))},
-  {id:'sample3',sample:true,title:'SAMPLE — AI Anime: Neon Samurai',desc:'SAMPLE data — AI Anime နမူနာ။',poster:'',category:'ai',tier:'vip2',spotlight:true,freeLimit:1,views:12300,createdAt:Date.now()-432e5,episodes:[1,2,3,4,5].map((n,i)=>({id:'s3e'+n,title:'EP '+n,embed:'',direct1:'',direct2:'',tier:i<1?'free':'vip2',order:i}))}
+  {id:'sample1',sample:true,title:'SAMPLE — နဂါးဘုရင် ပြန်လည်မွေးဖွား',desc:'SAMPLE data — Owner Panel မှ အစစ်ထည့်ပါ။ 3D Donghua နမူနာ။',poster:'',category:'3d',tier:'vip1',spotlight:true,freeLimit:2,views:9820,createdAt:Date.now()-864e5,episodes:[1,2,3,4,5,6].map((n,i)=>({id:'s1e'+n,title:'အပိုင်း '+n,direct1:'',tier:i<2?'free':'vip1',order:i}))},
+  {id:'sample2',sample:true,title:'SAMPLE — ကောင်းကင်ဓား 2D',desc:'SAMPLE data — 2D Donghua နမူနာ။',poster:'',category:'2d',tier:'free',spotlight:true,freeLimit:10,views:7540,createdAt:Date.now()-1728e5,episodes:[1,2,3,4].map((n,i)=>({id:'s2e'+n,title:'အပိုင်း '+n,direct1:'',tier:'free',order:i}))},
+  {id:'sample3',sample:true,title:'SAMPLE — AI Anime: Neon Samurai',desc:'SAMPLE data — AI Anime နမူနာ။',poster:'',category:'ai',tier:'vip2',spotlight:true,freeLimit:1,views:12300,createdAt:Date.now()-432e5,episodes:[1,2,3,4,5].map((n,i)=>({id:'s3e'+n,title:'EP '+n,direct1:'',tier:i<1?'free':'vip2',order:i}))}
 ];
 
 let settings = {...DEFAULT_SETTINGS};
@@ -44,7 +44,7 @@ let userDoc = null;          // users/{uid}
 let homeMode = 'donghua';
 let currentSeries = null;
 let currentEpIndex = 0;
-let playerSource = 'embed';  // embed|direct1|direct2|offline
+let playerSource = 'direct1';  // device-uploaded parts only
 let playerRatio = 'auto';
 let spotIndex = 0, spotTimer = null;
 let authMode = 'login';
@@ -63,59 +63,6 @@ const isOwner = () => !!currentUser && currentUser.uid === OWNER_UID;
 const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
 const lsSet = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
-/* Normalize a pasted embed value into an iframe-able URL.
-   Returns '' if empty, the embed URL if recognized, or null if the
-   value cannot be embedded (player shows a Burmese error card). */
-function normalizeEmbedUrl(raw) {
-  let s = String(raw || '').trim();
-  if (!s) return '';
-  // Full iframe HTML pasted: extract src="..."
-  const iframeMatch = s.match(/<iframe[^>]*\ssrc\s*=\s*["']([^"']+)["']/i);
-  if (iframeMatch) s = iframeMatch[1].trim();
-  s = s.replace(/&amp;/g, '&');
-  if (s.startsWith('//')) s = 'https:' + s;
-  let u;
-  try { u = new URL(s); } catch { return null; }
-  if (!/^https?:$/.test(u.protocol)) return null;
-  const host = u.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
-  const path = u.pathname;
-  // OK.ru: /video/<id>, /live/<id> -> /videoembed/<id>; keep videoembed as-is
-  if (host === 'ok.ru') {
-    let m = path.match(/^\/videoembed\/(\d+)/);
-    if (m) return 'https://ok.ru/videoembed/' + m[1];
-    m = path.match(/^\/(?:video|live)\/(\d+)/);
-    if (m) return 'https://ok.ru/videoembed/' + m[1];
-    return null;
-  }
-  // VK: video_ext.php already embeddable; video-<oid>_<id> / video<oid>_<id>
-  if (host === 'vk.com' || host === 'vkvideo.ru') {
-    if (path.includes('video_ext.php')) {
-      const oid = u.searchParams.get('oid'), id = u.searchParams.get('id');
-      if (oid && id) return `https://vk.com/video_ext.php?oid=${encodeURIComponent(oid)}&id=${encodeURIComponent(id)}&hd=2`;
-      return null;
-    }
-    const m = path.match(/\/video(-?\d+)_(\d+)/) || s.match(/video(-?\d+)_(\d+)/);
-    if (m) return `https://vk.com/video_ext.php?oid=${m[1]}&id=${m[2]}&hd=2`;
-    return null;
-  }
-  // YouTube: watch / shorts / live / youtu.be / embed -> nocookie embed
-  if (host === 'youtube.com' || host === 'youtube-nocookie.com' || host === 'youtu.be') {
-    let id = '';
-    if (host === 'youtu.be') id = path.split('/')[1] || '';
-    else if (path === '/watch') id = u.searchParams.get('v') || '';
-    else { const m = path.match(/^\/(?:shorts|live|embed|v)\/([\w-]{6,})/); if (m) id = m[1]; }
-    if (/^[\w-]{6,}$/.test(id)) return 'https://www.youtube-nocookie.com/embed/' + id;
-    return null;
-  }
-  // Known embed hosts: pass through
-  if (/(^|\.)(dailymotion\.com|vimeo\.com|filemoon\.|streamtape\.|dood\.|voe\.|mixdrop\.|upstream\.|vidhide\.|filelions\.|streamwish\.|luluvdo\.|rpmshare\.|bysedikamoum\.|smoothpre\.|dhtpre\.|emturbovid\.|turbovidhls\.)/.test(host)
-      && /(embed|video_ext|\/e\/|\/v\/|player)/i.test(path)) {
-    return u.href;
-  }
-  // Generic: URL that already looks like an embed endpoint
-  if (/(videoembed|video_ext\.php|\/embed\/|\/embed\?|\/e\/[\w-]+)/i.test(path)) return u.href;
-  return null;
-}
 
 function toast(msg, ms = 3200) {
   const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
@@ -543,7 +490,7 @@ function playEpisode(idx, source) {
   const ep = eps[idx];
   if (!canWatch(s, ep, idx)) { currentEpIndex = idx; lockedScreen(s, ep, idx); return; }
   currentEpIndex = idx;
-  playerSource = source || (ep.embed ? 'embed' : (ep.direct1 ? 'direct1' : 'direct2'));
+  playerSource = 'direct1';
   pushHistory(s, ep, idx, (getHistory().find(x=>x.seriesId===s.id&&x.epId===ep.id)?.pos) || 0);
   renderPlayer();
   go('player');
@@ -554,20 +501,16 @@ function renderPlayer() {
   const hist = getHistory().find(x => x.seriesId === s.id && x.epId === ep.id);
   const resumePos = hist?.pos || 0;
   let media = '';
-  if (playerSource === 'embed' && ep.embed) {
-    const embedUrl = normalizeEmbedUrl(ep.embed);
-    media = embedUrl
-      ? `<iframe id="playerFrame" src="${esc(embedUrl)}" allowfullscreen allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" frameborder="0" scrolling="no"></iframe>`
-      : `<div class="empty" style="padding:48px 20px;text-align:center">
-           <div style="font-size:44px">⚠</div>
-           <p>ဒီ Link ကို Website ထဲမှာ တိုက်ရိုက် ပြလို့မရပါ။<br>
-           OK.ru ဆိုရင် Share → <b>Embed</b> Link ကို ထည့်ထားမှ ကြည့်လို့ရပါမယ်။</p>
-           <a class="btn btn-gold" href="${esc(String(ep.embed).replace(/<[^>]*>/g, ''))}" target="_blank" rel="noopener">🔗 မူရင်း Link ကို ဖွင့်ကြည့်ရန်</a>
+  const src = ep.direct1 || ep.direct2 || '';
+  if (src) {
+    media = `<video id="playerVideo" src="${esc(src)}" controls playsinline></video>`;
+  } else if (ep.embed) {
+    media = `<div class="empty" style="padding:48px 20px;text-align:center">
+           <div style="font-size:44px">📱</div>
+           <p>ဒီကားကို Device ကနေ ပြန်တင်ပေးပါ</p>
          </div>`;
   } else {
-    const src = playerSource === 'direct2' ? ep.direct2 : ep.direct1;
-    media = src ? `<video id="playerVideo" src="${esc(src)}" controls playsinline></video>`
-                : `<div class="empty" style="padding:60px 16px">ဒီအပိုင်းအတွက် link မထည့်ရသေးပါ${s.sample ? ' (SAMPLE)' : ''}</div>`;
+    media = `<div class="empty" style="padding:60px 16px">ဒီအပိုင်းအတွက် Video မတင်ရသေးပါ${s.sample ? ' (SAMPLE)' : ''}</div>`;
   }
   $('playerWrap').innerHTML = `
     <button class="btn btn-ghost btn-sm" onclick="openSeries('${esc(s.id)}')">← ${esc(s.title)}</button>
@@ -576,10 +519,6 @@ function renderPlayer() {
     <div class="player-shell" id="playerShell">
       <div class="player-media ${playerRatio==='9:16'?'ratio916':''}" id="playerMedia" ${playerRatio==='16:9'?'style="aspect-ratio:16/9"':''}>${media}</div>
       <div class="controls">
-        ${ep.embed ? `<button class="chip ${playerSource==='embed'?'active':''}" onclick="switchSource('embed')">Embed</button>` : ''}
-        ${ep.direct1 ? `<button class="chip ${playerSource==='direct1'?'active':''}" onclick="switchSource('direct1')">Server 1</button>` : ''}
-        ${ep.direct2 ? `<button class="chip ${playerSource==='direct2'?'active':''}" onclick="switchSource('direct2')">Server 2</button>` : ''}
-        <span style="width:8px"></span>
         ${['auto','16:9','9:16'].map(r=>`<button class="chip ${playerRatio===r?'active':''}" onclick="setRatio('${r}')">${r==='auto'?'Auto':r}</button>`).join('')}
         ${[1,1.25,1.5,1.75,2].map(r=>`<button class="chip" data-speed="${r}" onclick="setSpeed(${r})">${r}x</button>`).join('')}
         <button class="chip" onclick="toggleCinema()">🌙 Cinema</button>
@@ -607,12 +546,11 @@ function renderPlayer() {
     v.addEventListener('ended', () => { updateHistoryPos(s.id, ep.id, 0); playEpisode(currentEpIndex + 1); });
   }
 }
-function switchSource(src) { playerSource = src; renderPlayer(); }
 function setRatio(r) { playerRatio = r; renderPlayer(); }
 function setSpeed(r) {
   const v = $('playerVideo');
   document.querySelectorAll('[data-speed]').forEach(b => b.classList.toggle('active', Number(b.dataset.speed) === r));
-  if (v) v.playbackRate = r; else toast('Speed သည် Direct (Server) video အတွက်သာ');
+  if (v) v.playbackRate = r; else toast('Speed သည် Video အတွက်သာ');
 }
 function toggleCinema() { $('playerShell')?.classList.toggle('cinema'); }
 function goFullscreen() {
@@ -716,7 +654,7 @@ function openOfflinePicker() {
   $('pickerList').innerHTML = withDirect.map(s => `<div class="pick-series"><h3>${esc(s.title)}</h3><div class="pick-eps">
     ${(s.episodes||[]).map((ep,i)=> (ep.direct1||ep.direct2)
       ? `<button class="pick-ep" data-key="${esc(s.id)}|${esc(ep.id)}" onclick="togglePick(this,'${esc(s.id)}',${i})">${esc(ep.title||('EP '+(i+1)))}</button>` : '').join('')}
-    </div></div>`).join('') || '<div class="empty">Direct link ရှိသော episode မရှိသေးပါ</div>';
+    </div></div>`).join('') || '<div class="empty">Video ရှိသော episode မရှိသေးပါ</div>';
   updatePickCount(); openModal('pickerModal');
 }
 function togglePick(btn, seriesId, epIndex) {
@@ -902,34 +840,7 @@ function planExpiry(plan, fromMs) {
   return d.getTime();
 }
 
-/* ---------- Owner uploads (free: thumbnail data-URL + Catbox video) ---------- */
-const _uploadXhrs = {};
-function cancelUpload(key) {
-  const xhr = _uploadXhrs[key];
-  if (xhr) { xhr.abort(); toast('Upload ရပ်လိုက်ပြီ'); }
-}
-function uploadVideoToCatbox(file, key, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    _uploadXhrs[key] = xhr;
-    xhr.open('POST', 'https://catbox.moe/user/api.php');
-    xhr.upload.onprogress = e => {
-      if (onProgress && e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100));
-    };
-    xhr.onload = () => {
-      delete _uploadXhrs[key];
-      const text = (xhr.responseText || '').trim();
-      if (xhr.status >= 200 && xhr.status < 300 && /^https?:\/\//.test(text)) resolve(text);
-      else reject(new Error('catbox-' + xhr.status));
-    };
-    xhr.onerror = () => { delete _uploadXhrs[key]; reject(new Error('network')); };
-    xhr.onabort = () => { delete _uploadXhrs[key]; const e = new Error('canceled'); e.code = 'canceled'; reject(e); };
-    const fd = new FormData();
-    fd.append('reqtype', 'fileupload');
-    fd.append('fileToUpload', file);
-    xhr.send(fd);
-  });
-}
+/* ---------- Owner thumbnail upload (compressed data-URL) ---------- */
 function compressImageToDataUrl(file) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -978,52 +889,6 @@ async function onPosterFile(input) {
     input.value = '';
   }
 }
-async function onEpVideoFile(input, i) {
-  const file = input.files && input.files[0];
-  if (!file) return;
-  const row0 = input.closest('[data-ep-row]');
-  if (file.size > 200 * 1024 * 1024) {
-    const st = row0 && row0.querySelector('.upload-status');
-    const gb = (file.size/1073741824).toFixed(2);
-    const msg = '⚠ ဒီ Video က ' + gb + 'GB ရှိတယ် — Browser ကနေ Free တိုက်ရိုက်တင်လို့ မရပါ။\n\n'
-      + '✅ နည်းလမ်း ၁ (အကောင်းဆုံး): OK.ru / VK မှာ တင်ပါ (အကန့်အသတ်မရှိ Free) → Share → Embed Link ကူး → အပေါ်က Embed URL အကွက်မှာ ထည့်ပါ\n'
-      + '✅ နည်းလမ်း ၂: Episode Splitter နဲ့ အပိုင်းခွဲပြီး တစ်ပိုင်း 200MB အောက် တင်ပါ';
-    if (st) st.innerHTML = '⚠ <b>' + gb + 'GB</b> — OK.ru/VK မှာ တင်ပြီး <b>Embed Link</b> ထည့်ပါ၊ သို့မဟုတ် Splitter နဲ့ ခွဲပြီး 200MB အောက် တင်ပါ';
-    alert(msg);
-    const emb = row0 && row0.querySelector('[data-f="embed"]');
-    if (emb) emb.focus();
-    input.value = '';
-    return;
-  }
-  const row = row0;
-  const box = row.querySelector('.upload-box');
-  const bar = box.querySelector('.progress'), status = box.querySelector('.upload-status');
-  const cancelBtn = box.querySelector('.upload-cancel');
-  const key = 'ep' + i;
-  bar.classList.remove('hidden');
-  cancelBtn.classList.remove('hidden');
-  bar.querySelector('i').style.width = '0%';
-  status.textContent = '📤 Video တင်နေတယ်... 0%';
-  try {
-    const url = await uploadVideoToCatbox(file, key, pct => {
-      bar.querySelector('i').style.width = pct + '%';
-      status.textContent = '📤 Video တင်နေတယ်... ' + pct + '%';
-    });
-    row.querySelector('[data-f="direct1"]').value = url;
-    status.textContent = '✅ Video တင်ပြီးပြီ — Server 1 link ဖြည့်ပြီးပြီ';
-    toast('✅ Video တင်ပြီးပြီ');
-  } catch(e) {
-    if (e && e.code === 'canceled') status.textContent = 'Upload ရပ်လိုက်ပြီ';
-    else {
-      status.textContent = '❌ Video တင်မရပါ — OK.ru/VK Embed Link ကိုယ်တိုင် ထည့်ပါ';
-      toast('❌ Video တင်မရပါ — OK.ru/VK Link သုံးပါ');
-    }
-  } finally {
-    bar.classList.add('hidden');
-    cancelBtn.classList.add('hidden');
-    input.value = '';
-  }
-}
 
 /* ---------- Owner Panel (UID-gated) ---------- */
 let ownerCurrentTab = 'series';
@@ -1036,21 +901,14 @@ function ownerTab(tab) {
   ({series:ownerSeries, splitter:ownerSplitter, settings:ownerSettings, users:ownerUsers, orders:ownerOrders, logs:ownerLogs}[tab])();
 }
 function epRowHtml(ep, i) {
+  const hasVideo = !!(ep.direct1 || ep.direct2);
+  const status = hasVideo ? '✅ Video ရှိတယ်'
+    : (ep.embed ? '⚠ Link အဟောင်း — Device ကနေ ပြန်တင်ပါ' : '⚠ Video မတင်ရသေးပါ');
   return `<div class="ep-row" data-ep-row="${i}">
     <div><label>Title</label><input data-f="title" value="${esc(ep.title||'')}"></div>
     <div><label>Tier</label><select data-f="tier">
       ${['free','vip1','vip2'].map(t=>`<option value="${t}" ${ep.tier===t?'selected':''}>${t.toUpperCase()}</option>`).join('')}</select></div>
-    <div><label>⭐ OK.ru / VK Embed Link (3GB ကားကြီးများအတွက်)</label><input data-f="embed" value="${esc(ep.embed||'')}" placeholder="https://ok.ru/video/... သို့မဟုတ် videoembed Link">
-      <div class="muted" style="line-height:1.6">📺 OK.ru မှာ Video တင် → Video Link (ok.ru/video/...) ကို ဒီမှာ Paste လုပ်ရုံပဲ၊ Embed အဖြစ် အလိုအလျောက် ပြောင်းပေးမယ်။ File size အကန့်အသတ်မရှိ Free ဖြစ်ပြီး User တွေ Website မှာပဲ တန်းကြည့်နိုင်ပါတယ်။</div></div>
-    <div><label>Direct MP4 Server 1</label><input data-f="direct1" value="${esc(ep.direct1||'')}" placeholder="https://...mp4">
-      <div class="upload-box" style="margin-top:6px">
-        <button type="button" class="btn btn-gold btn-sm" onclick="this.nextElementSibling.click()">📤 Video တင်ရန်</button>
-        <input type="file" accept="video/*" class="hidden" onchange="onEpVideoFile(this,${i})">
-        <button type="button" class="btn btn-danger btn-sm upload-cancel hidden" onclick="cancelUpload('ep${i}')">✕ ရပ်ရန်</button>
-        <div class="progress hidden"><i style="width:0%"></i></div>
-        <div class="muted">200MB ထိ Free တင်လို့ရတယ်၊ ပိုကြီးရင် OK.ru Link သုံးပါ</div><div class="muted upload-status"></div>
-      </div></div>
-    <div><label>Direct MP4 Server 2</label><input data-f="direct2" value="${esc(ep.direct2||'')}" placeholder="https://...mp4"></div>
+    <div><label>Video</label><div class="muted" style="padding-top:12px">${status}</div></div>
     <div style="display:flex;align-items:flex-end;gap:8px;padding-bottom:12px">
       <button class="btn btn-ghost btn-sm" onclick="moveEp(${i},-1)">↑</button>
       <button class="btn btn-ghost btn-sm" onclick="moveEp(${i},1)">↓</button>
@@ -1060,15 +918,13 @@ function epRowHtml(ep, i) {
 function collectEpisodes() {
   return [...document.querySelectorAll('[data-ep-row]')].map((row, i) => {
     const get = f => row.querySelector(`[data-f="${f}"]`).value.trim();
-    return {id: editingEpisodes[i]?.id || ('ep' + Date.now() + '_' + i),
+    const prev = editingEpisodes[i] || {};
+    return {...prev, id: prev.id || ('ep' + Date.now() + '_' + i),
       title: get('title') || ('EP ' + (i+1)),
-      embed: normalizeEmbedUrl(get('embed')) || get('embed'),
-      direct1: get('direct1'),
-      direct2: get('direct2'), tier: get('tier'), order: i};
+      tier: get('tier'), order: i};
   });
 }
 function renderEpEditor() { $('epEditor').innerHTML = editingEpisodes.map(epRowHtml).join('') || '<div class="empty">Episode မရှိသေးပါ</div>'; }
-function addEp() { editingEpisodes = collectEpisodes(); editingEpisodes.push({id:'ep'+Date.now(),title:'အပိုင်း '+(editingEpisodes.length+1),embed:'',direct1:'',direct2:'',tier:'free'}); renderEpEditor(); }
 function deleteEp(i) { editingEpisodes = collectEpisodes(); editingEpisodes.splice(i,1); renderEpEditor(); }
 function moveEp(i, dir) {
   editingEpisodes = collectEpisodes();
@@ -1079,7 +935,7 @@ function moveEp(i, dir) {
 function ownerSeries() {
   const rows = allSeries.filter(s => !s.sample);
   $('ownerContent').innerHTML = `
-    <button class="btn btn-gold w100" style="min-height:56px;font-size:16px;font-weight:900;margin-bottom:10px" onclick="goPhoneUpload()">📱 ဖုန်းထဲက Video တိုက်ရိုက်တင်ရန်</button>
+    <button class="btn btn-gold w100" style="min-height:56px;font-size:16px;font-weight:900;margin-bottom:10px" onclick="goPhoneUpload()">📱 Video တင်ရန်</button>
     <button class="btn btn-gold w100" onclick="editSeries(null)">+ Series အသစ်</button>
     <div style="height:14px"></div>
     ${rows.map(s=>`<div class="list-item">
@@ -1117,8 +973,8 @@ function editSeries(id) {
         <option value="0" ${!s.spotlight?'selected':''}>မဟုတ်</option>
         <option value="1" ${s.spotlight?'selected':''}>ဟုတ် ✦</option></select></div>
     </div>
-    <button type="button" class="btn btn-gold w100" style="min-height:52px;font-weight:900;margin-top:14px" onclick="goPhoneUpload()">📱 ဖုန်းထဲက Video တိုက်ရိုက်တင်ရန် (3GB ထိ)</button>
-    <div class="sec-head"><h2>Episodes</h2><button class="btn btn-gold btn-sm" onclick="addEp()">+ Episode</button></div>
+    <button type="button" class="btn btn-gold w100" style="min-height:52px;font-weight:900;margin-top:14px" onclick="goPhoneUpload()">📱 Video တင်ရန် (3GB ထိ)</button>
+    <div class="sec-head"><h2>Episodes</h2><span class="muted">Episode အသစ်ကို 📱 Video တင်ရန် ကနေ ထည့်ပါ</span></div>
     <div id="epEditor"></div>
     <div class="row gap"><button class="btn btn-gold flex1" onclick="saveSeries()">💾 Save</button>
     <button class="btn btn-ghost" onclick="ownerTab('series')">Cancel</button></div></div>`;
@@ -1150,6 +1006,40 @@ async function deleteSeries(id) {
   catch(e) { toast('ဖျက်မရပါ: ' + e.message); }
 }
 
+/* 📱 Device video upload (only way to add episodes):
+   pick file -> duration/size -> minutes per part -> live parts preview
+   -> series + tier -> parallel chunk upload (16MB x 4) -> server split
+   (-c copy) -> parts auto-saved as episodes to the selected series. */
+let splitJobId = null, splitPollTimer = null, splitResults = [], splitLastState = null;
+let splitTarget = null;      // {seriesId, tier, jobId} captured at upload start
+let splitSavedJobId = null;  // guard: auto-save each job only once
+let phMeta = {duration: 0};  // seconds, probed from the picked file
+let phState = null;          // active parallel upload state
+
+function splitBackend() {
+  return (settings.backendUrl || 'https://aks-stream-api.onrender.com').replace(/\/+$/, '');
+}
+async function splitAuthHeaders() {
+  const token = await currentUser.getIdToken();
+  return {'Content-Type':'application/json', 'Authorization':'Bearer ' + token};
+}
+async function phoneAuthHeaders(json) {
+  const token = await currentUser.getIdToken();
+  return json ? {'Content-Type':'application/json', 'Authorization':'Bearer ' + token}
+              : {'Authorization':'Bearer ' + token};
+}
+function fmtBytes(n) {
+  if (n >= 1073741824) return (n/1073741824).toFixed(2) + 'GB';
+  if (n >= 1048576) return (n/1048576).toFixed(1) + 'MB';
+  if (n >= 1024) return Math.round(n/1024) + 'KB';
+  return Math.round(n) + 'B';
+}
+function fmtDur(sec) {
+  if (!sec || !isFinite(sec)) return '—';
+  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+  return m >= 60 ? Math.floor(m/60) + ' နာရီ ' + (m%60) + ' မိနစ်' : m + ' မိနစ် ' + s + ' စက္ကန့်';
+}
+
 function goPhoneUpload() {
   if (!isOwner()) return;
   dismissPopup();
@@ -1160,147 +1050,288 @@ function goPhoneUpload() {
   });
 }
 
-/* Episode Splitter */
-let splitterRows = [];
 function ownerSplitter() {
   const rows = allSeries.filter(s=>!s.sample);
   $('ownerContent').innerHTML = `<div class="card gold-border" id="phoneUploadCard" style="margin-bottom:16px;border:2px solid var(--gold)">
-    <h3 style="margin-top:0;font-size:20px">📱 ဖုန်းကနေ Video တိုက်ရိုက်တင်ရန်</h3>
+    <h3 style="margin-top:0;font-size:20px">📱 Video တင်ရန်</h3>
+    <p class="muted" style="line-height:1.7">ဖုန်းထဲက Video ကို <b>3GB ထိ</b> တိုက်ရိုက်တင်ပါ။ တင်ပြီးရင် အပိုင်းခွဲပြီး ရွေးထားတဲ့ Series ထဲ Episode အဖြစ် <b>အလိုအလျောက် ထည့်ပေးမယ်</b>။<br>
+    ⚠ တင်နေတုန်း <b>App ကို ဖွင့်ထားပါ</b>၊ ဖုန်း မပိတ်ပါနဲ့။ မြန်နှုန်းက Internet upload speed အပေါ် မူတည်ပါတယ်။</p>
     <button type="button" class="btn btn-gold w100" style="min-height:60px;font-size:17px;font-weight:900" onclick="$('phFile').click()">📱 ဖုန်းထဲက Video ရွေးရန်</button>
-    <p class="muted" style="line-height:1.7">ဖုန်းထဲက Video file ကို <b>3GB ထိ</b> တိုက်ရိုက်တင်လို့ရတယ်။ တင်ပြီးရင် Server က အပိုင်းခွဲပြီး တစ်ပိုင်းချင်း Link ပြန်ပေးမယ်။<br>
-    ⚠ Internet speed အပေါ် မူတည်တယ် — 3GB ဆို အချိန်အများကြီး ကြာမယ်၊ <b>App ကို ဖွင့်ထားပါ</b>၊ ဖုန်း မပိတ်ပါနဲ့။<br>
-    ⚠ တစ်ပိုင်း 200MB အောက် ဖြစ်အောင် မိနစ် ရွေးပါ။</p>
     <input type="file" id="phFile" accept="video/*" class="hidden" onchange="onPhoneFileChange()">
-    <div id="phFileInfo" class="muted" style="margin-top:6px"></div>
+    <div id="phFileInfo" class="muted" style="margin-top:8px"></div>
     <div class="form-grid">
-      <div><label>တစ်ပိုင်း မိနစ်</label><input id="phMinutes" type="number" min="1" max="120" value="10"></div>
-      <div><label>Title အစ (ဥပမာ ဇာတ်ကားနာမည်)</label><input id="phTitle" placeholder="Part 1, Part 2…"></div>
+      <div><label>တစ်ပိုင်း မိနစ်</label><input id="phMinutes" type="number" min="1" max="120" value="10" oninput="updatePhPreview()"></div>
+      <div><label>Title အစ (ဇာတ်ကားနာမည်)</label><input id="phTitle" placeholder="Part 1, Part 2…"></div>
+      <div><label>Series ရွေးပါ</label>
+        <select id="phSeries">${rows.map(s=>`<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('') || '<option value="">— Series အရင်ထည့်ပါ —</option>'}</select></div>
+      <div><label>Tier</label><select id="phTier">
+        ${['free','vip1','vip2'].map(t=>`<option value="${t}" ${t==='vip1'?'selected':''}>${t.toUpperCase()}</option>`).join('')}</select></div>
     </div>
+    <div id="phPreview" class="muted" style="margin:6px 0 10px;line-height:1.7"></div>
     <div class="row gap">
-      <button id="phBtn" class="btn btn-gold flex1" onclick="startPhoneUpload()">📤 တင်ရန် စပါ</button>
+      <button id="phBtn" class="btn btn-gold flex1" style="min-height:54px;font-weight:900" onclick="startPhoneUpload()">📤 တင်ရန် စပါ</button>
       <button id="phPauseBtn" class="btn btn-ghost hidden" onclick="togglePhonePause()">⏸ ရပ်ထား</button>
       <button id="phCancelBtn" class="btn btn-danger hidden" onclick="cancelPhoneUpload()">✕ ဖျက်</button>
     </div>
     <div id="phProgress" class="progress hidden"><i style="width:0%"></i></div>
     <div id="phStatus" class="muted" style="margin-top:8px"></div>
-  </div>
-  <div class="card gold-border" style="margin-bottom:16px">
-    <h3 style="margin-top:0">✂️ Video အပိုင်းခွဲရန် (App ထဲမှာ)</h3>
-    <p class="muted" style="line-height:1.7">Direct MP4 Link ထည့်ရင် Server က အပိုင်းခွဲပြီး တစ်ပိုင်းချင်း Link ပြန်ပေးမယ်။<br>
-    ⚠ <b>Direct MP4 Link လိုတယ်</b> — OK.ru/VK Embed Link ကို ခွဲလို့မရဘူး။<br>
-    ⚠ File ကြီးရင် (3GB လောက်) အချိန်အများကြီး ကြာမယ်၊ App ကို ဖွင့်ထားပါ။ တစ်ပိုင်း 200MB အောက် ဖြစ်အောင် မိနစ် ရွေးပါ။</p>
-    <label>Direct Video Link (MP4)</label>
-    <input id="spvUrl" placeholder="https://.../video.mp4">
-    <div class="form-grid">
-      <div><label>တစ်ပိုင်း မိနစ်</label><input id="spvMinutes" type="number" min="1" max="120" value="10"></div>
-      <div><label>Title အစ (ဥပမာ ဇာတ်ကားနာမည်)</label><input id="spvTitle" placeholder="Part 1, Part 2…"></div>
-    </div>
-    <button id="spvBtn" class="btn btn-gold w100" onclick="startSplitVideo()">✂️ အပိုင်းခွဲရန် စပါ</button>
     <div id="spvProgress" class="progress hidden"><i style="width:0%"></i></div>
     <div id="spvStatus" class="muted" style="margin-top:8px"></div>
     <div id="spvResults" style="margin-top:12px"></div>
-  </div>
-  <div class="card">
-    <h3 style="margin-top:0">✂ Episode Splitter (Rows ထုတ်ရန်)</h3>
-    <p class="muted">စုစုပေါင်း မိနစ်ကို အပိုင်းလိုက် ခွဲပြီး episode rows ထုတ်ပေးမည်။ Title ပုံစံ: Part 1+10 (မိနစ် range) — ပြင်လို့ရသည်။</p>
-    <label>Series ရွေးပါ</label>
-    <select id="spSeries">${rows.map(s=>`<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('') || '<option value="">— Series အရင်ထည့်ပါ —</option>'}</select>
-    <div class="form-grid">
-      <div><label>စုစုပေါင်း မိနစ်</label><input id="spTotal" type="number" min="1" value="60"></div>
-      <div><label>တစ်ပိုင်း မိနစ်</label><input id="spPer" type="number" min="1" value="10"></div>
-      <div><label>စတင် Part နံပါတ်</label><input id="spStart" type="number" min="1" value="1"></div>
-      <div><label>Tier</label><select id="spTier">${['free','vip1','vip2'].map(t=>`<option value="${t}">${t.toUpperCase()}</option>`).join('')}</select></div>
-    </div>
-    <button class="btn btn-gold w100" onclick="generateSplit()">Rows ထုတ်ရန်</button>
-    <div id="splitRows" style="margin-top:16px"></div>
-    <button id="splitSaveBtn" class="btn btn-gold w100 hidden" onclick="saveSplit()">💾 Bulk Save (Series ထဲ ထည့်ရန်)</button>
   </div>`;
-  splitterRows = [];
+  if (phState) {
+    updatePhoneUi(phState.pct || 0, phState.text || '📤 တင်နေတယ်…', true);
+    const pb = $('phPauseBtn');
+    if (pb) pb.textContent = phState.paused ? '▶ ဆက်တင်' : '⏸ ရပ်ထား';
+    const info = $('phFileInfo');
+    if (info && phState.file) info.textContent = `🎬 ${phState.file.name} · ${fmtBytes(phState.file.size)} · ⏱ ${fmtDur(phMeta.duration)}`;
+  }
   if (splitResults.length) renderSplitResults();
   if (splitJobId && splitPollTimer) updateSplitUi(splitLastState);
 }
-function generateSplit() {
-  const total = Number($('spTotal').value)||0, per = Number($('spPer').value)||0;
-  const start = Number($('spStart').value)||1, tier = $('spTier').value;
-  if (total <= 0 || per <= 0) { toast('မိနစ် မှန်အောင် ထည့်ပါ'); return; }
-  splitterRows = [];
-  let part = start;
-  for (let from = 0; from < total; from += per, part++) {
-    const to = Math.min(total, from + per);
-    splitterRows.push({id:'ep'+Date.now()+'_'+part, title:`Part ${part}+${to-from} (${from}-${to} မိနစ်)`,
-      embed:'', direct1:'', direct2:'', tier, order:0});
-  }
-  editingEpisodes = splitterRows;
-  $('splitRows').innerHTML = '<div id="epEditor"></div>';
-  renderEpEditor();
-  $('splitSaveBtn').classList.remove('hidden');
-  toast(splitterRows.length + ' rows ထုတ်ပြီးပြီ');
-}
-async function saveSplit() {
-  const seriesId = $('spSeries').value;
-  if (!seriesId) { toast('Series ရွေးပါ'); return; }
-  const s = allSeries.find(x=>x.id===seriesId);
-  const newEps = collectEpisodes();
-  const merged = [...(s.episodes||[]), ...newEps].map((ep,i)=>({...ep, order:i}));
-  try {
-    await db.collection('series').doc(seriesId).update({episodes: merged});
-    toast('💾 ' + newEps.length + ' episodes ထည့်ပြီးပြီ');
-    ownerTab('splitter');
-  } catch(e) { toast('Save မရပါ: ' + e.message); }
+
+function probeDuration(file) {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    let done = false;
+    const finish = d => { if (!done) { done = true; URL.revokeObjectURL(url); resolve(d || 0); } };
+    const timer = setTimeout(() => finish(0), 8000);
+    v.preload = 'metadata';
+    v.onloadedmetadata = () => {
+      if (isFinite(v.duration) && v.duration > 0) { clearTimeout(timer); finish(v.duration); }
+      else { // some MKV/WebM report Infinity until seeked
+        v.ontimeupdate = () => { clearTimeout(timer); finish(isFinite(v.duration) ? v.duration : 0); };
+        try { v.currentTime = 1e7; } catch { clearTimeout(timer); finish(0); }
+      }
+    };
+    v.onerror = () => { clearTimeout(timer); finish(0); };
+    v.src = url;
+  });
 }
 
-/* In-app video split (server-side: download -> FFmpeg -> Catbox parts) */
-let splitJobId = null, splitPollTimer = null, splitResults = [], splitLastState = null;
-function splitBackend() {
-  return (settings.backendUrl || 'https://aks-stream-api.onrender.com').replace(/\/+$/, '');
+async function onPhoneFileChange() {
+  const f = $('phFile').files && $('phFile').files[0];
+  const info = $('phFileInfo');
+  phMeta = {duration: 0};
+  if (!f) { info.textContent = ''; updatePhPreview(); return; }
+  info.textContent = `🎬 ${f.name} · ${fmtBytes(f.size)} · ⏱ ကြာချိန် စစ်နေတယ်…`;
+  if (!$('phTitle').value) $('phTitle').value = f.name.replace(/\.[^.]+$/, '');
+  phMeta.duration = await probeDuration(f);
+  info.textContent = `🎬 ${f.name} · ${fmtBytes(f.size)} · ⏱ ${fmtDur(phMeta.duration)}` +
+    (f.size > 3*1024*1024*1024 ? ' — ⚠ 3GB ကျော်နေတယ်၊ တင်လို့မရပါ' : '');
+  updatePhPreview();
 }
-async function splitAuthHeaders() {
-  const token = await currentUser.getIdToken();
-  return {'Content-Type':'application/json', 'Authorization':'Bearer ' + token};
+
+function phPartsEstimate() {
+  const f = $('phFile')?.files?.[0];
+  const mins = Math.max(1, Math.min(120, Number($('phMinutes')?.value) || 10));
+  if (!f || !phMeta.duration) return null;
+  const parts = Math.max(1, Math.ceil(phMeta.duration / (mins * 60)));
+  return {mins, parts, totalMin: Math.ceil(phMeta.duration / 60),
+          partMB: f.size / parts / 1048576};
+}
+function updatePhPreview() {
+  const el = $('phPreview'); if (!el) return;
+  const est = phPartsEstimate();
+  if (!est) { el.textContent = ''; return; }
+  let html = `စုစုပေါင်း <b>${est.totalMin} မိနစ်</b> → တစ်ပိုင်း ${est.mins} မိနစ် ခွဲရင် <b>${est.parts} ပိုင်း</b> ထွက်မယ် (တစ်ပိုင်း ~${est.partMB.toFixed(0)}MB)`;
+  if (est.partMB > 200) {
+    const f = $('phFile').files[0];
+    const bytesPerMin = f.size / (phMeta.duration / 60);
+    const maxMins = Math.max(1, Math.floor(195 * 1048576 / bytesPerMin));
+    html += `<br>⚠ တစ်ပိုင်း 200MB ကျော်နိုင်တယ် — တစ်ပိုင်း မိနစ်ကို <b>${maxMins} မိနစ်</b> လောက် လျှော့ရွေးပါ`;
+  }
+  el.innerHTML = html;
+}
+
+function updatePhoneUi(pct, text, busy) {
+  if (phState) { phState.pct = pct; phState.text = text; }
+  const bar = $('phProgress'), status = $('phStatus');
+  if (bar) { bar.classList.remove('hidden'); bar.querySelector('i').style.width = pct + '%'; }
+  if (status) status.textContent = text;
+  const btn = $('phBtn'), pause = $('phPauseBtn'), cancel = $('phCancelBtn');
+  if (btn) btn.disabled = !!busy;
+  if (pause) pause.classList.toggle('hidden', !busy);
+  if (cancel) cancel.classList.toggle('hidden', !busy);
 }
 function updateSplitUi(st) {
   if (!st) return;
   splitLastState = st;
-  const bar = $('spvProgress'), status = $('spvStatus'), btn = $('spvBtn');
+  const bar = $('spvProgress'), status = $('spvStatus');
   if (bar) { bar.classList.remove('hidden'); bar.querySelector('i').style.width = (st.percent||0) + '%'; }
-  if (status) status.textContent = (st.percent||0) + '% — ' + (st.message || st.stage || '');
-  if (btn) btn.disabled = !!st.busy;
+  if (status) status.textContent = '✂️ ' + (st.percent||0) + '% — ' + (st.message || st.stage || '');
 }
 function renderSplitResults() {
   const box = $('spvResults'); if (!box) return;
   const ok = splitResults.filter(r => r.url);
+  const saved = splitSavedJobId && splitTarget && splitSavedJobId === splitTarget.jobId;
   box.innerHTML = splitResults.map(r => `<div class="list-item" style="margin-bottom:8px">
       <div style="flex:1"><b>${esc(r.title || ('Part ' + r.part))}</b>
-      <div class="muted">${r.sizeMB ?? ''}MB${r.url ? ' · <a href="' + esc(r.url) + '" target="_blank" rel="noopener">Link ဖွင့်ရန်</a>' : ''}</div>
+      <div class="muted">${r.sizeMB ?? ''}MB${r.url ? ' · ✅ တင်ပြီးပြီ' : ''}</div>
       ${r.error ? `<div class="muted">⚠ ${esc(r.error)}</div>` : ''}</div></div>`).join('')
-    + (ok.length ? `<button class="btn btn-gold w100" onclick="applySplitResults()">✅ အပိုင်းအဖြစ် ထည့်ရန် (${ok.length} ပိုင်း)</button>
-      <p class="muted">Series ရွေးပြီး Bulk Save နှိပ်မှ သိမ်းပါမယ်။</p>` : '');
+    + (ok.length ? `<p class="muted">${saved ? '✅ Series ထဲ Episode အဖြစ် ထည့်ပြီးပြီ — ကြည့်လို့ရပြီ' : '⏳ Series ထဲ ထည့်နေတယ်…'}</p>` : '');
 }
-async function startSplitVideo() {
-  const url = $('spvUrl').value.trim();
-  const partMinutes = Math.max(1, Math.min(120, Number($('spvMinutes').value) || 10));
-  const title = $('spvTitle').value.trim();
-  if (!/^https?:\/\//i.test(url)) { toast('Direct MP4 Link ထည့်ပါ'); return; }
-  if (/ok\.ru|vk\.com|videoembed/i.test(url)) { toast('OK.ru/VK Embed Link ခွဲလို့မရပါ — Direct MP4 Link လိုတယ်'); return; }
-  splitResults = []; renderSplitResults();
-  updateSplitUi({busy:true, percent:0, message:'Server ကို ပို့နေတယ်… (အိပ်နေရင် စက္ကန့် ၅၀ လောက် ကြာနိုင်တယ်)'});
+
+async function startPhoneUpload() {
+  if (phState && !phState.canceled) { toast('Upload လုပ်နေဆဲပါ'); return; }
+  const file = $('phFile').files && $('phFile').files[0];
+  if (!file) { toast('Video File အရင် ရွေးပါ'); return; }
+  if (file.size > 3*1024*1024*1024) { toast('File က 3GB ကျော်နေတယ်'); return; }
+  const seriesId = $('phSeries').value;
+  if (!seriesId) { toast('Series အရင် ထည့်ပြီး ရွေးပါ'); ownerTab('series'); return; }
+  const tier = $('phTier').value;
+  const partMinutes = Math.max(1, Math.min(120, Number($('phMinutes').value) || 10));
+  const title = $('phTitle').value.trim();
+  const est = phPartsEstimate();
+  if (est && est.partMB > 200 &&
+      !confirm(`တစ်ပိုင်း ~${est.partMB.toFixed(0)}MB ဖြစ်နိုင်ပြီး 200MB ကျော်ရင် အဲဒီအပိုင်း မရနိုင်ပါ။ ဒီအတိုင်း ဆက်တင်မလား?`)) return;
+  splitResults = []; splitSavedJobId = null; renderSplitResults();
+  updatePhoneUi(0, '⏳ Server နဲ့ ချိတ်နေတယ်… (အိပ်နေရင် စက္ကန့် ၅၀ လောက် ကြာနိုင်တယ်)', true);
   try {
-    const resp = await fetch(splitBackend() + '/api/split-video', {
-      method:'POST', headers: await splitAuthHeaders(),
-      body: JSON.stringify({url, partMinutes, title})
+    const resp = await fetch(splitBackend() + '/api/upload-init', {
+      method:'POST', headers: await phoneAuthHeaders(true),
+      body: JSON.stringify({filename: file.name, size: file.size, partMinutes, title})
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+    const chunkSize = data.chunkSize || 16*1024*1024;
+    const totalChunks = data.chunkCount || Math.ceil(file.size / chunkSize);
+    const already = new Set(data.receivedChunks || []);
+    phState = {
+      file, uploadId: data.uploadId, chunkSize, totalChunks,
+      queue: Array.from({length: totalChunks}, (_, i) => i).filter(i => !already.has(i)),
+      acked: already, ackedBytes: 0, inflight: new Map(), xhrs: new Set(),
+      paused: false, canceled: false, samples: [], pct: 0, text: '',
+      seriesId, tier, title, partMinutes
+    };
+    already.forEach(i => { phState.ackedBytes += Math.min(chunkSize, file.size - i*chunkSize); });
+    toast('📤 တင်နေပြီ — App ဖွင့်ထားပါ');
+    runPhoneUpload();
+  } catch(e) {
+    updatePhoneUi(0, '❌ ' + e.message, false);
+    toast('မရပါ: ' + e.message);
+  }
+}
+
+function phSentBytes(st) {
+  let sent = st.ackedBytes;
+  st.inflight.forEach(loaded => { sent += loaded; });
+  return Math.min(sent, st.file.size);
+}
+function phProgressTick(st) {
+  const sent = phSentBytes(st);
+  const now = Date.now();
+  st.samples.push([now, sent]);
+  while (st.samples.length > 2 && now - st.samples[0][0] > 4000) st.samples.shift();
+  const [t0, b0] = st.samples[0];
+  const speed = now > t0 ? (sent - b0) / ((now - t0) / 1000) : 0;
+  const eta = speed > 0 ? Math.ceil((st.file.size - sent) / speed) : 0;
+  const etaText = eta >= 3600 ? Math.floor(eta/3600) + ' နာရီ ' + Math.ceil((eta%3600)/60) + ' မိနစ်'
+    : eta >= 60 ? Math.ceil(eta/60) + ' မိနစ်' : eta + ' စက္ကန့်';
+  const pct = Math.floor(100 * sent / st.file.size);
+  updatePhoneUi(pct,
+    `📤 ${pct}% · ${fmtBytes(sent)} / ${fmtBytes(st.file.size)} · ${fmtBytes(speed)}/s · ကျန် ~${etaText}`,
+    true);
+}
+
+function uploadChunkOnce(st, index) {
+  return new Promise(async (resolve, reject) => {
+    const blob = st.file.slice(index * st.chunkSize,
+      Math.min(st.file.size, (index + 1) * st.chunkSize));
+    let token;
+    try { token = await currentUser.getIdToken(); }
+    catch(e) { reject(e); return; }
+    if (st.canceled) { reject(new Error('canceled')); return; }
+    const xhr = new XMLHttpRequest();
+    st.xhrs.add(xhr);
+    xhr.open('POST', splitBackend() + '/api/upload-chunk?uploadId=' +
+      encodeURIComponent(st.uploadId) + '&index=' + index);
+    xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) { st.inflight.set(index, e.loaded); phProgressTick(st); }
+    };
+    xhr.onload = () => {
+      st.xhrs.delete(xhr); st.inflight.delete(index);
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.detail || ('HTTP ' + xhr.status)));
+    };
+    xhr.onerror = () => { st.xhrs.delete(xhr); st.inflight.delete(index); reject(new Error('network')); };
+    xhr.onabort = () => { st.xhrs.delete(xhr); st.inflight.delete(index); reject(new Error('canceled')); };
+    xhr.send(blob);
+  });
+}
+
+async function uploadChunkWithRetry(st, index) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (st.canceled) throw new Error('canceled');
+    while (st.paused && !st.canceled) await new Promise(r => setTimeout(r, 400));
+    try {
+      const data = await uploadChunkOnce(st, index);
+      if (!st.acked.has(index)) {
+        st.acked.add(index);
+        st.ackedBytes += Math.min(st.chunkSize, st.file.size - index * st.chunkSize);
+      }
+      phProgressTick(st);
+      return data;
+    } catch(e) {
+      if (st.canceled || e.message === 'canceled') throw e;
+      lastErr = e;
+      updatePhoneUi(st.pct || 0,
+        `⏳ လိုင်း ပြတ်သွားတယ် — ပြန်ကြိုးစားနေတယ် (${attempt + 1}/6)…`, true);
+      await new Promise(r => setTimeout(r, Math.min(8000, 1000 * 2 ** attempt)));
+    }
+  }
+  throw lastErr || new Error('upload failed');
+}
+
+async function runPhoneUpload() {
+  const st = phState; if (!st) return;
+  const CONCURRENCY = 4;
+  let failure = null;
+  async function worker() {
+    while (!st.canceled && !failure) {
+      if (st.paused) { await new Promise(r => setTimeout(r, 400)); continue; }
+      const index = st.queue.shift();
+      if (index === undefined) return;
+      try { await uploadChunkWithRetry(st, index); }
+      catch(e) { if (!st.canceled) failure = e; return; }
+    }
+  }
+  await Promise.all(Array.from({length: CONCURRENCY}, worker));
+  if (st.canceled) return;
+  if (failure || st.acked.size < st.totalChunks) {
+    updatePhoneUi(st.pct || 0,
+      '❌ တင်မရပါ: ' + (failure ? failure.message : 'chunk မပြည့်ပါ') + ' — ပြန်တင်ပါ', false);
+    phState = null;
+    return;
+  }
+  updatePhoneUi(100, '✅ တင်ပြီးပြီ — အပိုင်းခွဲနေတယ်…', true);
+  try {
+    const resp = await fetch(splitBackend() + '/api/upload-finish', {
+      method:'POST', headers: await phoneAuthHeaders(true),
+      body: JSON.stringify({uploadId: st.uploadId})
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+    splitTarget = {seriesId: st.seriesId, tier: st.tier, jobId: data.jobId};
+    phState = null;
+    updatePhoneUi(100, '✅ တင်ပြီးပြီ', false);
     splitJobId = data.jobId;
-    toast('✂️ စခွဲနေပြီ — ပြီးတဲ့ထိ စောင့်ပါ');
+    splitResults = []; renderSplitResults();
+    updateSplitUi({busy:true, percent:0, message:'အပိုင်းခွဲနေတယ်…'});
     clearInterval(splitPollTimer);
     splitPollTimer = setInterval(pollSplitStatus, 3000);
     pollSplitStatus();
   } catch(e) {
-    updateSplitUi({busy:false, percent:0, message:'❌ ' + e.message});
-    toast('မရပါ: ' + e.message);
+    updatePhoneUi(100, '❌ ' + e.message, false);
+    phState = null;
   }
 }
+
 async function pollSplitStatus() {
   if (!splitJobId) return;
   try {
@@ -1314,143 +1345,39 @@ async function pollSplitStatus() {
     if (data.stage === 'done' || data.stage === 'error') {
       clearInterval(splitPollTimer); splitPollTimer = null;
       updateSplitUi({...data, busy:false});
-      toast(data.stage === 'done' ? '✅ အပိုင်းခွဲပြီးပြီ' : '❌ ' + (data.error || data.message || 'မရပါ'));
+      if (data.stage === 'done') await autoSaveSplitParts();
+      else toast('❌ ' + (data.error || data.message || 'မရပါ'));
     }
   } catch(e) {
-    // Network blip / server waking: keep polling, just note it.
     const status = $('spvStatus');
     if (status) status.textContent = '⏳ Server နဲ့ ချိတ်နေတယ်… (' + e.message + ')';
   }
 }
-function applySplitResults() {
+
+async function autoSaveSplitParts() {
   const ok = splitResults.filter(r => r.url);
-  if (!ok.length) { toast('ထည့်စရာ အပိုင်း မရှိပါ'); return; }
-  const tier = $('spTier') ? $('spTier').value : 'free';
-  splitterRows = ok.map((r, i) => ({id:'ep'+Date.now()+'_'+r.part,
-    title: r.title || ('Part ' + r.part), embed:'', direct1:r.url, direct2:'', tier, order:i}));
-  editingEpisodes = splitterRows;
-  $('splitRows').innerHTML = '<div id="epEditor"></div>';
-  renderEpEditor();
-  $('splitSaveBtn').classList.remove('hidden');
-  toast(splitterRows.length + ' ပိုင်း ဖြည့်ပြီးပြီ — Series ရွေးပြီး Bulk Save နှိပ်ပါ');
-  $('splitRows').scrollIntoView({behavior:'smooth'});
+  if (!ok.length) { toast('❌ ရတဲ့ အပိုင်း မရှိပါ'); return; }
+  if (!splitTarget || splitSavedJobId === splitTarget.jobId) return;
+  const s = allSeries.find(x => x.id === splitTarget.seriesId);
+  if (!s) { toast('❌ Series မတွေ့ပါ — အပိုင်းတွေ မသိမ်းရသေးပါ'); return; }
+  const base = (s.episodes || []).length;
+  const newEps = ok.map((r, i) => ({
+    id: 'ep' + Date.now() + '_' + r.part,
+    title: r.title || ('Part ' + r.part),
+    direct1: r.url, tier: splitTarget.tier, order: base + i
+  }));
+  try {
+    await db.collection('series').doc(s.id).update({
+      episodes: [...(s.episodes || []), ...newEps].map((ep, i) => ({...ep, order: i}))
+    });
+    splitSavedJobId = splitTarget.jobId;
+    renderSplitResults();
+    toast(`✅ ${newEps.length} ပိုင်း Series ထဲ ထည့်ပြီးပြီ — ကြည့်လို့ရပြီ`);
+  } catch(e) {
+    toast('❌ Series ထဲ ထည့်မရပါ: ' + e.message);
+  }
 }
 
-/* Phone direct chunked upload (<=3GB) -> backend split -> part links */
-let phState = null; // {file, uploadId, chunkSize, nextIndex, paused, canceled, startedAt, sentAtStart}
-function fmtBytes(n) {
-  if (n >= 1073741824) return (n/1073741824).toFixed(2) + 'GB';
-  if (n >= 1048576) return (n/1048576).toFixed(1) + 'MB';
-  return Math.round(n/1024) + 'KB';
-}
-function onPhoneFileChange() {
-  const f = $('phFile').files && $('phFile').files[0];
-  const info = $('phFileInfo');
-  if (!f) { info.textContent = ''; return; }
-  info.textContent = `🎬 ${f.name} · ${fmtBytes(f.size)}` +
-    (f.size > 3*1024*1024*1024 ? ' — ⚠ 3GB ကျော်နေတယ်၊ တင်လို့မရပါ' : '');
-  if (!$('phTitle').value) $('phTitle').value = f.name.replace(/\.[^.]+$/, '');
-}
-function updatePhoneUi(pct, text, busy) {
-  const bar = $('phProgress'), status = $('phStatus');
-  if (bar) { bar.classList.remove('hidden'); bar.querySelector('i').style.width = pct + '%'; }
-  if (status) status.textContent = text;
-  const btn = $('phBtn'), pause = $('phPauseBtn'), cancel = $('phCancelBtn');
-  if (btn) btn.disabled = !!busy;
-  if (pause) pause.classList.toggle('hidden', !busy);
-  if (cancel) cancel.classList.toggle('hidden', !busy);
-}
-async function phoneAuthHeaders(json) {
-  const token = await currentUser.getIdToken();
-  return json ? {'Content-Type':'application/json', 'Authorization':'Bearer ' + token}
-              : {'Authorization':'Bearer ' + token};
-}
-async function startPhoneUpload() {
-  if (phState && !phState.canceled) { toast('Upload လုပ်နေဆဲပါ'); return; }
-  const file = $('phFile').files && $('phFile').files[0];
-  if (!file) { toast('Video File အရင် ရွေးပါ'); return; }
-  if (file.size > 3*1024*1024*1024) { toast('File က 3GB ကျော်နေတယ်'); return; }
-  const partMinutes = Math.max(1, Math.min(120, Number($('phMinutes').value) || 10));
-  const title = $('phTitle').value.trim();
-  updatePhoneUi(0, '⏳ Server နဲ့ ချိတ်နေတယ်… (အိပ်နေရင် စက္ကန့် ၅၀ လောက် ကြာနိုင်တယ်)', true);
-  try {
-    const resp = await fetch(splitBackend() + '/api/upload-init', {
-      method:'POST', headers: await phoneAuthHeaders(true),
-      body: JSON.stringify({filename: file.name, size: file.size, partMinutes, title})
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
-    phState = {file, uploadId: data.uploadId, chunkSize: data.chunkSize || 8*1024*1024,
-      nextIndex: data.nextIndex || 0, paused:false, canceled:false,
-      startedAt: Date.now(), sentAtStart: 0};
-    toast('📤 တင်နေပြီ — App ဖွင့်ထားပါ');
-    runPhoneUploadLoop();
-  } catch(e) {
-    updatePhoneUi(0, '❌ ' + e.message, false);
-    toast('မရပါ: ' + e.message);
-  }
-}
-async function runPhoneUploadLoop() {
-  const st = phState; if (!st) return;
-  const totalChunks = Math.ceil(st.file.size / st.chunkSize);
-  while (st.nextIndex < totalChunks) {
-    if (st.canceled) return;
-    if (st.paused) { await new Promise(r => setTimeout(r, 500)); continue; }
-    const i = st.nextIndex;
-    const blob = st.file.slice(i * st.chunkSize, Math.min(st.file.size, (i+1) * st.chunkSize));
-    try {
-      const resp = await fetch(
-        splitBackend() + '/api/upload-chunk?uploadId=' + encodeURIComponent(st.uploadId) + '&index=' + i,
-        {method:'POST', headers: await phoneAuthHeaders(false), body: blob});
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
-      st.nextIndex = data.nextIndex;
-      const sent = data.received;
-      const elapsed = (Date.now() - st.startedAt) / 1000;
-      const speed = elapsed > 0 ? sent / elapsed : 0;
-      const eta = speed > 0 ? Math.ceil((st.file.size - sent) / speed) : 0;
-      const etaText = eta >= 3600 ? Math.floor(eta/3600) + ' နာရီ ' + Math.ceil((eta%3600)/60) + ' မိနစ်'
-        : eta >= 60 ? Math.ceil(eta/60) + ' မိနစ်' : eta + ' စက္ကန့်';
-      updatePhoneUi(data.percent,
-        `📤 ${data.percent}% · ${fmtBytes(sent)} / ${fmtBytes(st.file.size)} · ${fmtBytes(speed)}/s · ကျန် ~${etaText}`,
-        true);
-    } catch(e) {
-      if (st.canceled) return;
-      // Network blip: ask server where it got to, then resume from there.
-      updatePhoneUi(Math.round(100 * st.nextIndex / totalChunks),
-        '⏳ လိုင်း ပြတ်သွားတယ် — ပြန်ချိတ်နေတယ်… (' + e.message + ')', true);
-      await new Promise(r => setTimeout(r, 4000));
-      try {
-        const r2 = await fetch(splitBackend() + '/api/upload-status?uploadId=' + encodeURIComponent(st.uploadId),
-          {headers: await phoneAuthHeaders(false)});
-        const d2 = await r2.json().catch(() => ({}));
-        if (r2.ok) st.nextIndex = d2.nextIndex;
-      } catch { /* keep retrying same chunk */ }
-    }
-  }
-  if (st.canceled) return;
-  // All chunks sent -> finish + split, reuse split-status polling/results UI
-  updatePhoneUi(100, '✅ တင်ပြီးပြီ — အပိုင်းခွဲနေတယ်…', true);
-  try {
-    const resp = await fetch(splitBackend() + '/api/upload-finish', {
-      method:'POST', headers: await phoneAuthHeaders(true),
-      body: JSON.stringify({uploadId: st.uploadId})
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
-    phState = null;
-    updatePhoneUi(100, '✂️ အပိုင်းခွဲနေတယ် — အောက်က Splitter အခြေအနေမှာ ကြည့်ပါ', false);
-    splitJobId = data.jobId;
-    splitResults = []; renderSplitResults();
-    clearInterval(splitPollTimer);
-    splitPollTimer = setInterval(pollSplitStatus, 3000);
-    pollSplitStatus();
-    $('spvProgress')?.scrollIntoView({behavior:'smooth'});
-  } catch(e) {
-    updatePhoneUi(100, '❌ ' + e.message, false);
-    phState = null;
-  }
-}
 function togglePhonePause() {
   if (!phState) return;
   phState.paused = !phState.paused;
@@ -1458,20 +1385,21 @@ function togglePhonePause() {
   if (btn) btn.textContent = phState.paused ? '▶ ဆက်တင်' : '⏸ ရပ်ထား';
   if (phState.paused) {
     const st = $('phStatus');
-    if (st) st.textContent = '⏸ ရပ်ထားတယ် — ▶ ဆက်တင် နှိပ်ရင် ကျန်တဲ့နေရာက ဆက်တင်မယ်';
+    if (st) st.textContent = '⏸ ရပ်ထားတယ် — လုပ်နေဆဲ chunk တွေ ပြီးရင် ရပ်မယ်၊ ▶ ဆက်တင် နှိပ်ရင် ဆက်တင်မယ်';
   }
 }
 async function cancelPhoneUpload() {
   if (!phState) return;
   if (!confirm('Upload ကို ဖျက်မလား? တင်ပြီးသား အပိုင်းတွေ ပျက်သွားမယ်')) return;
-  const uploadId = phState.uploadId;
-  phState.canceled = true;
+  const st = phState;
+  st.canceled = true;
+  st.xhrs.forEach(xhr => { try { xhr.abort(); } catch {} });
   phState = null;
   updatePhoneUi(0, 'Upload ဖျက်လိုက်ပြီ', false);
   try {
     await fetch(splitBackend() + '/api/upload-cancel', {
       method:'POST', headers: await phoneAuthHeaders(true),
-      body: JSON.stringify({uploadId})
+      body: JSON.stringify({uploadId: st.uploadId})
     });
   } catch { /* server TTL cleanup will remove it */ }
 }
