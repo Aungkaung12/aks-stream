@@ -664,6 +664,7 @@ class VerifyOrderIn(BaseModel):
     method: str = Field(min_length=1, max_length=32)
     senderName: str = Field(min_length=1, max_length=128)
     receiptBase64: str = Field(min_length=1)
+    orderId: Optional[str] = Field(default=None, max_length=128)
 
     @field_validator("uid")
     @classmethod
@@ -929,8 +930,14 @@ def verify_order(body: VerifyOrderIn) -> dict[str, Any]:
     db = get_db()
 
     at = now_ms()
-    order_ref = db.collection("orders").document()
-    order_id = order_ref.id
+    # Frontend creates the pending order first (so it is never lost if
+    # this backend was asleep); reuse that doc instead of duplicating.
+    if body.orderId and re.fullmatch(r"[A-Za-z0-9_\-]+", body.orderId):
+        order_ref = db.collection("orders").document(body.orderId)
+        order_id = body.orderId
+    else:
+        order_ref = db.collection("orders").document()
+        order_id = order_ref.id
     order_doc = {
         "uid": body.uid,
         "username": body.username,
@@ -950,7 +957,7 @@ def verify_order(body: VerifyOrderIn) -> dict[str, Any]:
         "updatedAtMs": at,
     }
     try:
-        order_ref.set(order_doc)
+        order_ref.set(order_doc, merge=True)
     except Exception as exc:
         raise HTTPException(503, f"Firestore write failed ({type(exc).__name__})")
 
@@ -981,6 +988,7 @@ def verify_order(body: VerifyOrderIn) -> dict[str, Any]:
                 )
             return {
                 "status": "approved",
+                "message": "🎉 VIP Unlock ပြီးပါပြီ!",
                 "orderId": order_id,
                 "plan": body.plan,
                 "price": price,
@@ -1021,10 +1029,15 @@ def verify_order(body: VerifyOrderIn) -> dict[str, Any]:
         f"Order: {order_id}"
     )
     notified = tg_send_order_photo(order_id, caption, image_bytes, mime)
+    if not notified and owner_tg_id():
+        # Photo failed (or bot issue): plain message so owner still knows.
+        notified = tg_send_message(
+            owner_tg_id(), caption + "\n(Receipt photo ပို့မရပါ — App Owner Panel > Orders မှာ ကြည့်ပါ)")
     logger.info("Order %s pending (%s), owner notified=%s",
                 order_id, pending_reason, notified)
     return {
         "status": "pending",
+        "message": "⏳ ပြေစာ ရပြီ — Owner စစ်ပြီးမှ VIP Unlock ဖြစ်မယ်",
         "orderId": order_id,
         "plan": body.plan,
         "price": price,
@@ -1166,9 +1179,11 @@ def _handle_callback(callback: dict[str, Any]) -> dict[str, Any]:
 # speed ceiling is the phone's internet upload speed.
 
 MAX_SPLIT_BYTES = int(3.5 * 1024 * 1024 * 1024)   # 3.5GB source ceiling
-CATBOX_MAX_BYTES = 200 * 1024 * 1024               # Catbox per-file limit
+PART_MAX_BYTES = 512 * 1024 * 1024                 # largest host limit (0x0.st)
 MAX_SPLIT_PARTS = 200
 CATBOX_API = "https://catbox.moe/user/api.php"
+_BROWSER_UA = ("Mozilla/5.0 (Linux; Android 14; Redmi) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
 
 _split_lock = threading.Lock()
 _split_state: dict[str, Any] = {
@@ -1201,25 +1216,90 @@ def _require_owner(authorization: Optional[str]) -> None:
 
 
 
-def _catbox_upload(path: Path) -> str:
-    """Upload one part to Catbox; returns its direct URL or raises."""
-    last_err = "upload failed"
-    for _attempt in range(2):
+def _host_post(url: str, data: dict, field: str, path: Path) -> httpx.Response:
+    with path.open("rb") as fh:
+        return httpx.post(
+            url, data=data,
+            files={field: (path.name, fh, "video/mp4")},
+            headers={"User-Agent": _BROWSER_UA},
+            timeout=httpx.Timeout(1800.0, connect=30.0),
+            follow_redirects=True,
+        )
+
+
+def _try_0x0(path: Path) -> str:
+    resp = _host_post("https://0x0.st", {}, "file", path)
+    text = resp.text.strip()
+    if resp.status_code == 200 and text.startswith("http"):
+        return text
+    raise RuntimeError(f"0x0 HTTP {resp.status_code}: {text[:80]}")
+
+
+def _try_pomf(path: Path) -> str:
+    resp = _host_post("https://pomf.lain.la/upload.php", {}, "files[]", path)
+    if resp.status_code == 200:
+        files = (resp.json() or {}).get("files") or []
+        if files and str(files[0].get("url", "")).startswith("http"):
+            return files[0]["url"]
+    raise RuntimeError(f"Pomf HTTP {resp.status_code}: {resp.text[:80]}")
+
+
+def _try_tmpfiles(path: Path) -> str:
+    if path.stat().st_size > 100 * 1024 * 1024:
+        raise RuntimeError("Tmpfiles 100MB limit")
+    resp = _host_post("https://tmpfiles.org/api/v1/upload", {}, "file", path)
+    url = ((resp.json() or {}).get("data") or {}).get("url", "")
+    if resp.status_code == 200 and url.startswith("http"):
+        # page URL -> direct download URL (playable)
+        return url.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1)
+    raise RuntimeError(f"Tmpfiles HTTP {resp.status_code}: {resp.text[:80]}")
+
+
+def _try_litterbox(path: Path) -> str:
+    resp = _host_post(
+        "https://litterbox.catbox.moe/resources/internals/api.php",
+        {"reqtype": "fileupload", "time": "72h"}, "fileToUpload", path)
+    text = resp.text.strip()
+    if resp.status_code == 200 and text.startswith("http"):
+        return text
+    raise RuntimeError(f"Litterbox HTTP {resp.status_code}: {text[:80]}")
+
+
+def _try_catbox(path: Path) -> str:
+    resp = _host_post(CATBOX_API, {"reqtype": "fileupload"},
+                      "fileToUpload", path)
+    text = resp.text.strip()
+    if resp.status_code == 200 and text.startswith("http"):
+        return text
+    raise RuntimeError(f"Catbox HTTP {resp.status_code}: {text[:80]}")
+
+
+# (name, fn, temporary?) — tested 2026-12-28: 0x0 uploads disabled,
+# Pomf OK direct URL, Tmpfiles OK (100MB), Litterbox empty reply,
+# Catbox OK from VM but 412 from Render IP, Gofile no direct URL (skipped).
+_PART_HOSTS = [
+    ("pomf", _try_pomf, False),
+    ("0x0", _try_0x0, False),
+    ("tmpfiles", _try_tmpfiles, True),
+    ("litterbox", _try_litterbox, True),
+    ("catbox", _try_catbox, False),
+]
+
+
+def _upload_part(path: Path) -> tuple[str, str, bool]:
+    """Try hosts in order; returns (url, host, temporary) or raises
+    RuntimeError listing every host failure."""
+    errors = []
+    for name, fn, temporary in _PART_HOSTS:
         try:
-            with path.open("rb") as fh:
-                resp = httpx.post(
-                    CATBOX_API,
-                    data={"reqtype": "fileupload"},
-                    files={"fileToUpload": (path.name, fh, "video/mp4")},
-                    timeout=httpx.Timeout(1800.0, connect=30.0),
-                )
-            text = resp.text.strip()
-            if resp.status_code == 200 and text.startswith("http"):
-                return text
-            last_err = f"Catbox HTTP {resp.status_code}: {text[:120]}"
+            url = fn(path)
+            logger.info("Part %s uploaded via %s (temporary=%s)",
+                        path.name, name, temporary)
+            return url, name, temporary
         except Exception as exc:
-            last_err = type(exc).__name__
-    raise RuntimeError(last_err)
+            errors.append(f"{name}: {exc}")
+            logger.warning("Part %s host %s failed: %s", path.name, name, exc)
+    raise RuntimeError(" | ".join(errors)[:400])
 
 
 def _split_and_upload(source: Path, workdir: Path, part_minutes: int,
@@ -1288,17 +1368,18 @@ def _split_and_upload(source: Path, workdir: Path, part_minutes: int,
         size = part_path.stat().st_size
         size_mb = round(size / (1024 * 1024), 1)
         part_title = f"{prefix} Part {i}" if prefix else f"Part {i}"
-        if size > CATBOX_MAX_BYTES:
+        if size > PART_MAX_BYTES:
             entry = {
                 "part": i, "title": part_title, "url": "",
                 "sizeMB": size_mb,
-                "error": f"{size_mb}MB က 200MB ကျော်နေတယ် — တစ်ပိုင်းမိနစ် လျှော့ပြီး ပြန်တင်ပါ",
+                "error": f"{size_mb}MB က Host limit ကျော်နေတယ် — တစ်ပိုင်းမိနစ် လျှော့ပြီး ပြန်တင်ပါ",
             }
         else:
             try:
-                link = _catbox_upload(part_path)
-                entry = {"part": i, "title": part_title,
-                         "url": link, "sizeMB": size_mb}
+                link, host, temporary = _upload_part(part_path)
+                entry = {"part": i, "title": part_title, "url": link,
+                         "sizeMB": size_mb, "host": host,
+                         "temporary": temporary}
             except Exception as exc:
                 entry = {
                     "part": i, "title": part_title, "url": "",
