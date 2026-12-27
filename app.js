@@ -1077,8 +1077,24 @@ async function deleteSeries(id) {
 let splitterRows = [];
 function ownerSplitter() {
   const rows = allSeries.filter(s=>!s.sample);
-  $('ownerContent').innerHTML = `<div class="card">
-    <h3 style="margin-top:0">✂ Episode Splitter</h3>
+  $('ownerContent').innerHTML = `<div class="card gold-border" style="margin-bottom:16px">
+    <h3 style="margin-top:0">✂️ Video အပိုင်းခွဲရန် (App ထဲမှာ)</h3>
+    <p class="muted" style="line-height:1.7">Direct MP4 Link ထည့်ရင် Server က အပိုင်းခွဲပြီး တစ်ပိုင်းချင်း Link ပြန်ပေးမယ်။<br>
+    ⚠ <b>Direct MP4 Link လိုတယ်</b> — OK.ru/VK Embed Link ကို ခွဲလို့မရဘူး။<br>
+    ⚠ File ကြီးရင် (3GB လောက်) အချိန်အများကြီး ကြာမယ်၊ App ကို ဖွင့်ထားပါ။ တစ်ပိုင်း 200MB အောက် ဖြစ်အောင် မိနစ် ရွေးပါ။</p>
+    <label>Direct Video Link (MP4)</label>
+    <input id="spvUrl" placeholder="https://.../video.mp4">
+    <div class="form-grid">
+      <div><label>တစ်ပိုင်း မိနစ်</label><input id="spvMinutes" type="number" min="1" max="120" value="10"></div>
+      <div><label>Title အစ (ဥပမာ ဇာတ်ကားနာမည်)</label><input id="spvTitle" placeholder="Part 1, Part 2…"></div>
+    </div>
+    <button id="spvBtn" class="btn btn-gold w100" onclick="startSplitVideo()">✂️ အပိုင်းခွဲရန် စပါ</button>
+    <div id="spvProgress" class="progress hidden"><i style="width:0%"></i></div>
+    <div id="spvStatus" class="muted" style="margin-top:8px"></div>
+    <div id="spvResults" style="margin-top:12px"></div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">✂ Episode Splitter (Rows ထုတ်ရန်)</h3>
     <p class="muted">စုစုပေါင်း မိနစ်ကို အပိုင်းလိုက် ခွဲပြီး episode rows ထုတ်ပေးမည်။ Title ပုံစံ: Part 1+10 (မိနစ် range) — ပြင်လို့ရသည်။</p>
     <label>Series ရွေးပါ</label>
     <select id="spSeries">${rows.map(s=>`<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('') || '<option value="">— Series အရင်ထည့်ပါ —</option>'}</select>
@@ -1093,6 +1109,8 @@ function ownerSplitter() {
     <button id="splitSaveBtn" class="btn btn-gold w100 hidden" onclick="saveSplit()">💾 Bulk Save (Series ထဲ ထည့်ရန်)</button>
   </div>`;
   splitterRows = [];
+  if (splitResults.length) renderSplitResults();
+  if (splitJobId && splitPollTimer) updateSplitUi(splitLastState);
 }
 function generateSplit() {
   const total = Number($('spTotal').value)||0, per = Number($('spPer').value)||0;
@@ -1122,6 +1140,93 @@ async function saveSplit() {
     toast('💾 ' + newEps.length + ' episodes ထည့်ပြီးပြီ');
     ownerTab('splitter');
   } catch(e) { toast('Save မရပါ: ' + e.message); }
+}
+
+/* In-app video split (server-side: download -> FFmpeg -> Catbox parts) */
+let splitJobId = null, splitPollTimer = null, splitResults = [], splitLastState = null;
+function splitBackend() {
+  return (settings.backendUrl || 'https://aks-stream-api.onrender.com').replace(/\/+$/, '');
+}
+async function splitAuthHeaders() {
+  const token = await currentUser.getIdToken();
+  return {'Content-Type':'application/json', 'Authorization':'Bearer ' + token};
+}
+function updateSplitUi(st) {
+  if (!st) return;
+  splitLastState = st;
+  const bar = $('spvProgress'), status = $('spvStatus'), btn = $('spvBtn');
+  if (bar) { bar.classList.remove('hidden'); bar.querySelector('i').style.width = (st.percent||0) + '%'; }
+  if (status) status.textContent = (st.percent||0) + '% — ' + (st.message || st.stage || '');
+  if (btn) btn.disabled = !!st.busy;
+}
+function renderSplitResults() {
+  const box = $('spvResults'); if (!box) return;
+  const ok = splitResults.filter(r => r.url);
+  box.innerHTML = splitResults.map(r => `<div class="list-item" style="margin-bottom:8px">
+      <div style="flex:1"><b>${esc(r.title || ('Part ' + r.part))}</b>
+      <div class="muted">${r.sizeMB ?? ''}MB${r.url ? ' · <a href="' + esc(r.url) + '" target="_blank" rel="noopener">Link ဖွင့်ရန်</a>' : ''}</div>
+      ${r.error ? `<div class="muted">⚠ ${esc(r.error)}</div>` : ''}</div></div>`).join('')
+    + (ok.length ? `<button class="btn btn-gold w100" onclick="applySplitResults()">✅ အပိုင်းအဖြစ် ထည့်ရန် (${ok.length} ပိုင်း)</button>
+      <p class="muted">Series ရွေးပြီး Bulk Save နှိပ်မှ သိမ်းပါမယ်။</p>` : '');
+}
+async function startSplitVideo() {
+  const url = $('spvUrl').value.trim();
+  const partMinutes = Math.max(1, Math.min(120, Number($('spvMinutes').value) || 10));
+  const title = $('spvTitle').value.trim();
+  if (!/^https?:\/\//i.test(url)) { toast('Direct MP4 Link ထည့်ပါ'); return; }
+  if (/ok\.ru|vk\.com|videoembed/i.test(url)) { toast('OK.ru/VK Embed Link ခွဲလို့မရပါ — Direct MP4 Link လိုတယ်'); return; }
+  splitResults = []; renderSplitResults();
+  updateSplitUi({busy:true, percent:0, message:'Server ကို ပို့နေတယ်… (အိပ်နေရင် စက္ကန့် ၅၀ လောက် ကြာနိုင်တယ်)'});
+  try {
+    const resp = await fetch(splitBackend() + '/api/split-video', {
+      method:'POST', headers: await splitAuthHeaders(),
+      body: JSON.stringify({url, partMinutes, title})
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+    splitJobId = data.jobId;
+    toast('✂️ စခွဲနေပြီ — ပြီးတဲ့ထိ စောင့်ပါ');
+    clearInterval(splitPollTimer);
+    splitPollTimer = setInterval(pollSplitStatus, 3000);
+    pollSplitStatus();
+  } catch(e) {
+    updateSplitUi({busy:false, percent:0, message:'❌ ' + e.message});
+    toast('မရပါ: ' + e.message);
+  }
+}
+async function pollSplitStatus() {
+  if (!splitJobId) return;
+  try {
+    const resp = await fetch(splitBackend() + '/api/split-status?jobId=' + encodeURIComponent(splitJobId), {
+      headers: await splitAuthHeaders()
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+    updateSplitUi(data);
+    if (Array.isArray(data.results) && data.results.length) { splitResults = data.results; renderSplitResults(); }
+    if (data.stage === 'done' || data.stage === 'error') {
+      clearInterval(splitPollTimer); splitPollTimer = null;
+      updateSplitUi({...data, busy:false});
+      toast(data.stage === 'done' ? '✅ အပိုင်းခွဲပြီးပြီ' : '❌ ' + (data.error || data.message || 'မရပါ'));
+    }
+  } catch(e) {
+    // Network blip / server waking: keep polling, just note it.
+    const status = $('spvStatus');
+    if (status) status.textContent = '⏳ Server နဲ့ ချိတ်နေတယ်… (' + e.message + ')';
+  }
+}
+function applySplitResults() {
+  const ok = splitResults.filter(r => r.url);
+  if (!ok.length) { toast('ထည့်စရာ အပိုင်း မရှိပါ'); return; }
+  const tier = $('spTier') ? $('spTier').value : 'free';
+  splitterRows = ok.map((r, i) => ({id:'ep'+Date.now()+'_'+r.part,
+    title: r.title || ('Part ' + r.part), embed:'', direct1:r.url, direct2:'', tier, order:i}));
+  editingEpisodes = splitterRows;
+  $('splitRows').innerHTML = '<div id="epEditor"></div>';
+  renderEpEditor();
+  $('splitSaveBtn').classList.remove('hidden');
+  toast(splitterRows.length + ' ပိုင်း ဖြည့်ပြီးပြီ — Series ရွေးပြီး Bulk Save နှိပ်ပါ');
+  $('splitRows').scrollIntoView({behavior:'smooth'});
 }
 
 /* Owner: Settings */
