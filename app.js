@@ -87,9 +87,57 @@ function go(view) {
 function toggleSearch() { $('searchBar').classList.toggle('hidden'); if (!$('searchBar').classList.contains('hidden')) $('searchInput').focus(); }
 function setHomeMode(m) {
   homeMode = m;
-  $('togDonghua').classList.toggle('active', m === 'donghua');
+  const t2 = $('togDonghua2'); if (t2) t2.classList.toggle('active', m === 'donghua');
   $('togAI').classList.toggle('active', m === 'ai');
+  const sw = $('aiSwitch'); if (sw) sw.classList.toggle('on', m === 'ai');
   renderHome();
+}
+function toggleAiSwitch(el) {
+  const on = !el.classList.contains('on');
+  el.classList.toggle('on', on);
+  if (on) go('ai'); else { setHomeMode('donghua'); go('home'); }
+}
+function toggleTheme() {
+  const dark = document.body.classList.toggle('light');
+  localStorage.setItem('aks_theme', dark ? 'light' : 'dark');
+  toast(dark ? '🌙 Theme ပြောင်းပြီးပြီ' : '✨ Neon Theme');
+}
+function enterApp() { sessionStorage.setItem('aks_entered','1'); $('splash').classList.add('gone'); }
+function setDlServer(n, silent) {
+  localStorage.setItem('aks_dl_server', String(n));
+  document.querySelectorAll('#dlServers .chip').forEach(c => c.classList.toggle('active', Number(c.dataset.server) === n));
+  if (!silent) toast('🖥 Download Server ' + n + ' ရွေးပြီးပြီ');
+}
+function pickQuick(n) {
+  pickClear();
+  let added = 0;
+  document.querySelectorAll('#pickerList .pick-ep').forEach(btn => {
+    if (added >= n || pickerSelection.size >= 200) return;
+    const [sid, epid] = btn.dataset.key.split('|');
+    const s = allSeries.find(x=>x.id===sid);
+    const idx = (s?.episodes||[]).findIndex(e=>e.id===epid);
+    if (!s || idx < 0 || !canWatch(s, s.episodes[idx], idx)) return;
+    pickerSelection.add(btn.dataset.key); btn.classList.add('on'); added++;
+  });
+  updatePickCount();
+  toast('⬇ ' + added + ' ပိုင်း ရွေးပြီးပြီ');
+}
+function pickClear() {
+  pickerSelection = new Set();
+  document.querySelectorAll('#pickerList .pick-ep.on').forEach(b => b.classList.remove('on'));
+  updatePickCount();
+}
+async function installApp() {
+  if (!deferredInstall) { toast('Chrome Menu ⋮ → Install app ကို နှိပ်ပါ'); return; }
+  deferredInstall.prompt();
+  await deferredInstall.userChoice.catch(()=>{});
+  deferredInstall = null;
+  $('installBtn').classList.add('hidden');
+  const b = $('installBanner'); if (b) b.classList.add('hidden');
+}
+function dismissInstall() {
+  localStorage.setItem('aks_install_dismissed', '1');
+  const b = $('installBanner'); if (b) b.classList.add('hidden');
 }
 
 /* ---------- VIP logic ---------- */
@@ -142,12 +190,16 @@ function renderAd() {
 }
 
 /* ---------- Home rendering ---------- */
-function posterCard(s) {
+function posterCard(s, rank) {
   const img = s.poster ? `<img loading="lazy" src="${esc(s.poster)}" alt="">` : `<div class="poster-fallback">AKS</div>`;
+  const eps = (s.episodes||[]).length;
+  const rankHtml = rank ? `<span class="rank-badge">${rank <= 3 ? '👑 ' : ''}#${rank}</span>` : '';
   return `<div class="poster-card" onclick="openSeries('${esc(s.id)}')">
-    <div class="poster-wrap">${img}${tierBadge(s.tier)}${s.sample ? '<span class="badge sample">SAMPLE</span>' : ''}</div>
+    <div class="poster-wrap">${img}${tierBadge(s.tier)}${rankHtml}${s.sample ? '<span class="badge sample">SAMPLE</span>' : ''}
+      <span class="badge ongoing">ONGOING</span>
+      <div class="ep-label">▶ အပိုင်း 1–${eps || '—'}</div></div>
     <div class="poster-info"><div class="poster-title">${esc(s.title)}</div>
-    <div class="poster-meta">${esc((s.category||'').toUpperCase())} · ${(s.episodes||[]).length} EP · 👁 ${(s.views||0).toLocaleString()}</div></div></div>`;
+    <div class="poster-meta">${esc((s.category||'').toUpperCase())} · ${eps} EP · 👁 ${(s.views||0).toLocaleString()}</div></div></div>`;
 }
 function filteredHome() {
   const q = ($('searchInput').value || '').trim().toLowerCase();
@@ -167,10 +219,10 @@ function renderHome() {
   renderSpotlight(spots.slice(0,8));
   const weekAgo = Date.now() - 7*864e5;
   const weekly = rows.filter(s => (s.createdAt || 0) >= weekAgo).sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
-  $('weeklyRow').innerHTML = (weekly.length ? weekly : rows.slice(0,10)).map(posterCard).join('') || '<div class="empty">မရှိသေးပါ</div>';
+  $('weeklyRow').innerHTML = (weekly.length ? weekly : rows.slice(0,10)).map(s=>posterCard(s)).join('') || '<div class="empty">မရှိသေးပါ</div>';
   const top = rows.slice().sort((a,b)=>(b.views||0)-(a.views||0)).slice(0,20);
-  $('topGrid').innerHTML = top.map(posterCard).join('') || '<div class="empty">မရှိသေးပါ</div>';
-  $('homeGrid').innerHTML = rows.map(posterCard).join('') || '<div class="empty">မရှိသေးပါ</div>';
+  $('topGrid').innerHTML = top.map((s,i)=>posterCard(s,i+1)).join('') || '<div class="empty">မရှိသေးပါ</div>';
+  $('homeGrid').innerHTML = rows.map(s=>posterCard(s)).join('') || '<div class="empty">မရှိသေးပါ</div>';
   $('allCount').textContent = rows.length + ' ခု' + (usingSample ? ' · SAMPLE' : '');
 }
 function renderSpotlight(spots) {
@@ -180,18 +232,31 @@ function renderSpotlight(spots) {
   if (spotIndex >= spots.length) spotIndex = 0;
   const draw = () => {
     const s = spots[spotIndex];
-    el.innerHTML = `<div class="spot-dots">${spots.map((_,i)=>`<i class="${i===spotIndex?'on':''}"></i>`).join('')}</div>
-      <div class="spot-slide" onclick="openSeries('${esc(s.id)}')">
-      ${s.poster ? `<img src="${esc(s.poster)}" alt="">` : '<div class="poster-fallback" style="height:260px">AKS STREAM</div>'}
-      <div class="spot-info">${tierBadge(s.tier)}<h2>${esc(s.title)}</h2><p>${esc(s.desc||'')}</p>
-      <button class="btn btn-gold btn-sm" style="margin-top:10px">▶ ကြည့်ရန်</button></div></div>`;
+    const eps = (s.episodes||[]).length;
+    el.innerHTML = `<div class="spot-slide" onclick="openSeries('${esc(s.id)}')">
+      ${s.poster ? `<img class="spot-poster" src="${esc(s.poster)}" alt="">` : '<div class="spot-fallback">AKS</div>'}
+      <div class="spot-info">
+        <div class="spot-pills"><span class="pill">🔥 SPOTLIGHT</span><span class="pill cyan">ONGOING</span><span class="pill ghost">အပိုင်း 1–${eps || '—'}</span></div>
+        <h2>${esc(s.title)}</h2><p>${esc(s.desc||'')}</p>
+        <button class="btn btn-gold btn-sm" style="margin-top:12px">▶ ယခုကြည့်မည်</button>
+      </div></div>
+      <div class="spot-dots">${spots.map((_,i)=>`<i class="${i===spotIndex?'on':''}"></i>`).join('')}</div>`;
   };
   draw();
   if (spots.length > 1) spotTimer = setInterval(() => { spotIndex = (spotIndex+1) % spots.length; draw(); }, 5000);
 }
 function renderAI() {
   const rows = allSeries.filter(s => s.category === 'ai');
-  $('aiGrid').innerHTML = rows.map(posterCard).join('') || '<div class="empty">AI Anime မရှိသေးပါ</div>';
+  const spot = $('aiSpotlight');
+  if (spot) {
+    const s = rows.slice().sort((a,b)=>(b.views||0)-(a.views||0))[0];
+    spot.innerHTML = s ? `<div id="spotlight" style="margin-bottom:14px"><div class="spot-slide" onclick="openSeries('${esc(s.id)}')">
+      ${s.poster ? `<img class="spot-poster" src="${esc(s.poster)}" alt="">` : '<div class="spot-fallback">AI</div>'}
+      <div class="spot-info"><div class="spot-pills"><span class="pill">🤖 AI SPOTLIGHT</span><span class="pill cyan">● LIVE AIRING</span></div>
+      <h2>${esc(s.title)}</h2><p>${esc(s.desc||'')}</p>
+      <button class="btn btn-gold btn-sm" style="margin-top:12px">▶ ယခုကြည့်မည်</button></div></div></div>` : '';
+  }
+  $('aiGrid').innerHTML = rows.map(s=>posterCard(s)).join('') || '<div class="empty">AI Anime မရှိသေးပါ</div>';
 }
 
 /* ---------- Floating recent-purchase popup ---------- */
@@ -328,7 +393,7 @@ function toggleSaved(id) {
 }
 function renderSaved() {
   const rows = getSaved().map(id => allSeries.find(s => s.id === id)).filter(Boolean);
-  $('savedGrid').innerHTML = rows.map(posterCard).join('');
+  $('savedGrid').innerHTML = rows.map(s=>posterCard(s)).join('');
   $('savedEmpty').classList.toggle('hidden', rows.length > 0);
 }
 const getHistory = () => lsGet('aks_history', []);
@@ -843,12 +908,21 @@ async function onPosterFile(input) {
 async function onEpVideoFile(input, i) {
   const file = input.files && input.files[0];
   if (!file) return;
+  const row0 = input.closest('[data-ep-row]');
   if (file.size > 200 * 1024 * 1024) {
-    alert('⚠ Video က 200MB ကျော်နေတယ် (' + Math.round(file.size/1024/1024) + 'MB)။ Free တင်လို့ မရပါ — OK.ru မှာ တင်ပြီး Embed Link ထည့်ပါ။');
+    const st = row0 && row0.querySelector('.upload-status');
+    const gb = (file.size/1073741824).toFixed(2);
+    const msg = '⚠ ဒီ Video က ' + gb + 'GB ရှိတယ် — Browser ကနေ Free တိုက်ရိုက်တင်လို့ မရပါ။\n\n'
+      + '✅ နည်းလမ်း ၁ (အကောင်းဆုံး): OK.ru / VK မှာ တင်ပါ (အကန့်အသတ်မရှိ Free) → Share → Embed Link ကူး → အပေါ်က Embed URL အကွက်မှာ ထည့်ပါ\n'
+      + '✅ နည်းလမ်း ၂: Episode Splitter နဲ့ အပိုင်းခွဲပြီး တစ်ပိုင်း 200MB အောက် တင်ပါ';
+    if (st) st.innerHTML = '⚠ <b>' + gb + 'GB</b> — OK.ru/VK မှာ တင်ပြီး <b>Embed Link</b> ထည့်ပါ၊ သို့မဟုတ် Splitter နဲ့ ခွဲပြီး 200MB အောက် တင်ပါ';
+    alert(msg);
+    const emb = row0 && row0.querySelector('[data-f="embed"]');
+    if (emb) emb.focus();
     input.value = '';
     return;
   }
-  const row = input.closest('[data-ep-row]');
+  const row = row0;
   const box = row.querySelector('.upload-box');
   const bar = box.querySelector('.progress'), status = box.querySelector('.upload-status');
   const cancelBtn = box.querySelector('.upload-cancel');
@@ -893,7 +967,8 @@ function epRowHtml(ep, i) {
     <div><label>Title</label><input data-f="title" value="${esc(ep.title||'')}"></div>
     <div><label>Tier</label><select data-f="tier">
       ${['free','vip1','vip2'].map(t=>`<option value="${t}" ${ep.tier===t?'selected':''}>${t.toUpperCase()}</option>`).join('')}</select></div>
-    <div><label>Embed URL</label><input data-f="embed" value="${esc(ep.embed||'')}" placeholder="https://..."></div>
+    <div><label>⭐ OK.ru / VK Embed Link (3GB ကားကြီးများအတွက်)</label><input data-f="embed" value="${esc(ep.embed||'')}" placeholder="https://ok.ru/videoembed/...">
+      <div class="muted" style="line-height:1.6">📺 OK.ru မှာ Video တင် → Share → <b>Embed</b> Link ကူး → ဒီမှာ Paste လုပ်ပါ။ File size အကန့်အသတ်မရှိ Free ဖြစ်ပြီး User တွေ Website မှာပဲ တန်းကြည့်နိုင်ပါတယ်။</div></div>
     <div><label>Direct MP4 Server 1</label><input data-f="direct1" value="${esc(ep.direct1||'')}" placeholder="https://...mp4">
       <div class="upload-box" style="margin-top:6px">
         <button type="button" class="btn btn-gold btn-sm" onclick="this.nextElementSibling.click()">📤 Video တင်ရန်</button>
@@ -1197,13 +1272,12 @@ async function ownerLogs() {
 /* ---------- PWA install + boot ---------- */
 window.addEventListener('beforeinstallprompt', e => {
   e.preventDefault(); deferredInstall = e; $('installBtn').classList.remove('hidden');
+  const b = $('installBanner');
+  if (b && localStorage.getItem('aks_install_dismissed') !== '1') b.classList.remove('hidden');
 });
-$('installBtn').addEventListener('click', async () => {
-  if (!deferredInstall) return;
-  deferredInstall.prompt();
-  await deferredInstall.userChoice.catch(()=>{});
-  deferredInstall = null; $('installBtn').classList.add('hidden');
-});
+$('installBtn').addEventListener('click', installApp);
+if (localStorage.getItem('aks_theme') === 'light') document.body.classList.add('light');
+setDlServer(Number(localStorage.getItem('aks_dl_server') || 1), true);
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(e=>console.warn('sw',e)));
 }
@@ -1216,4 +1290,4 @@ if (getQueue().some(x=>x.status==='waiting'||x.status==='downloading'||x.status=
   setQueue(getQueue().map(x=>({...x, status: 'waiting'})));
   pumpQueue();
 }
-setTimeout(() => $('splash').classList.add('gone'), 900);
+if (sessionStorage.getItem('aks_entered') === '1') $('splash').classList.add('gone');

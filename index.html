@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#0d0b38">
 <meta name="description" content="AKS STREAM — Donghua, AI Anime, VIP">
 <title>AKS STREAM</title>
 <link rel="manifest" href="manifest.json">
@@ -14,7 +14,13 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="splash"><div class="splash-logo">AKS</div><div class="splash-sub">STREAM</div><div class="loader"></div></div>
+<div id="splash">
+  <div class="splash-logo">AKS<br>STREAMING</div>
+  <div class="splash-sub">2D/3D Donghua နှင့် AI Anime ဇာတ်လမ်းတွဲများကို မြန်မာစာတန်းထိုးဖြင့် ကြည့်ရှုပါ</div>
+  <button class="btn-enter" onclick="enterApp()">▶ ဇာတ်လမ်းကြည့်ရန် နှိပ်ပါ</button>
+  <div class="splash-note">📱 အကောင်းဆုံးကြည့်ရန် Chrome Browser ကို အသုံးပြုပါ</div>
+  <div class="loader"></div>
+</div>
 
 <header id="topbar">
   <div class="brand" onclick="go('home')"><span class="brand-mark">AKS</span><span class="brand-name">STREAM</span></div>
@@ -25,39 +31,99 @@
     <button id="authBtn" class="btn btn-gold btn-sm" onclick="openAuth()">ဝင်ရန်</button>
   </div>
 </header>
+<div class="contact-line"><span>📣 ကြော်ငြာ / ဆက်သွယ်ရန် — <b>AKS Content</b></span><span>⚡ FULL HD 1080p</span></div>
 <div id="searchBar" class="hidden"><input id="searchInput" placeholder="ဇာတ်ကား ရှာရန်..." oninput="renderHome()"></div>
 <div id="adBanner" class="hidden"></div>
 
 <main id="app">
   <!-- HOME -->
   <section id="view-home" class="view active">
+    <div class="home-head">
+      <span class="hh-title">2D Donghua</span>
+      <button id="togDonghua" class="pill" onclick="setHomeMode('donghua')">3D</button>
+      <button class="icon-btn" onclick="toggleTheme()" title="Theme">🌙</button>
+      <span style="flex:1"></span>
+      <button class="pill" onclick="document.getElementById('topHead').scrollIntoView({behavior:'smooth'})">🏆 Top 20</button>
+    </div>
     <div class="toggle-wrap">
-      <button id="togDonghua" class="toggle active" onclick="setHomeMode('donghua')">2D / 3D Donghua</button>
+      <button id="togDonghua2" class="toggle active" onclick="setHomeMode('donghua')">2D / 3D Donghua</button>
       <button id="togAI" class="toggle" onclick="setHomeMode('ai')">AI Anime</button>
     </div>
+    <div class="feature-card">
+      <div class="feature-ico">🤖</div>
+      <div class="feature-main"><b>AI ဇာတ်လမ်းများ ကြည့်ရန်</b><p>AI Anime Neural Stream — အသစ်ဆုံး AI ဇာတ်လမ်းတွဲများ</p></div>
+      <button id="aiSwitch" class="switch" onclick="toggleAiSwitch(this)" aria-label="AI"><i></i></button>
+    </div>
+    <div class="feature-card cyan">
+      <div class="feature-ico">⬇️</div>
+      <div class="feature-main"><b>Offline Vault Mode</b><p>အပိုင်းများ Download ပြီး အင်တာနက်မလိုဘဲ ကြည့်ရန်</p></div>
+      <button class="btn btn-cyan btn-sm" onclick="go('offline')">ဖွင့်မည် →</button>
+    </div>
     <div id="spotlight"></div>
-    <div class="sec-head"><h2>✦ ဒီအပတ် အသစ်များ</h2><span>Weekly</span></div>
+    <div class="feature-card pink">
+      <div class="feature-ico">👑</div>
+      <div class="feature-main"><b>AKS VVIP · ZERO ADS · FULL HD 1080p</b><p>ကြော်ငြာမရှိ၊ အမြန်ဆုံး Server ဖြင့် အပိုင်းအားလုံး ကြည့်ရန်</p></div>
+      <button class="btn btn-gold btn-sm" onclick="go('vip')">VIP ဝင်မည် ⚡</button>
+    </div>
+    <div id="installBanner" class="feature-card hidden">
+      <img class="install-icon" src="icons/icon-192.png" alt="">
+      <div class="feature-main"><b>AKS STREAM APP 1-TAP</b><p>ဖုန်းမှာ App လို Install လုပ်ပြီး မြန်မြန်ဖွင့်ပါ</p></div>
+      <button class="btn btn-gold btn-sm" onclick="installApp()">Install</button>
+      <button class="btn btn-ghost btn-sm" onclick="dismissInstall()">နောက်မှ</button>
+    </div>
+    <div class="sec-head"><h2>⚡ ယနေ့ အပိုင်းသစ်များ</h2><span class="pill cyan">Weekly</span></div>
     <div id="weeklyRow" class="hrow"></div>
-    <div class="sec-head"><h2>🏆 Top 20</h2><span>Views</span></div>
+    <div class="sec-head" id="topHead"><h2>🏆 လူကြိုက်အများဆုံး (Top 20)</h2><span class="pill ghost">See All</span></div>
     <div id="topGrid" class="grid"></div>
-    <div class="sec-head"><h2>အားလုံး</h2><span id="allCount"></span></div>
+    <div class="sec-head"><h2>🎬 အားလုံး</h2><span class="pill ghost" id="allCount"></span></div>
     <div id="homeGrid" class="grid"></div>
   </section>
 
   <!-- AI -->
   <section id="view-ai" class="view">
-    <div class="page-title"><h1>AI Anime</h1><p>AI ဖြင့် ဖန်တီးထားသော Anime များ</p></div>
+    <div class="hud-head">
+      <h1 class="grad-text">AI ANIME NEURAL STREAM // HUD</h1>
+      <p class="muted" style="margin:6px 0 12px">AI ဖြင့် ဖန်တီးထားသော Anime ဇာတ်လမ်းတွဲများ</p>
+      <div class="row gap wrap">
+        <button class="btn btn-gold btn-sm" onclick="renderAI()">⚡ AI အသစ်များ</button>
+        <button class="btn btn-cyan btn-sm" onclick="go('vip')">👑 VVIP PASS</button>
+      </div>
+    </div>
+    <div id="aiSpotlight"></div>
+    <div class="feature-card pink">
+      <div class="feature-ico">👑</div>
+      <div class="feature-main"><b>VVIP NEURAL PASS</b><p>AI ဇာတ်လမ်းအားလုံး + FULL HD + ကြော်ငြာမရှိ</p></div>
+      <button class="btn btn-gold btn-sm" onclick="go('vip')">UNLOCK ⚡</button>
+    </div>
+    <div class="sec-head"><h2>🤖 AI ဇာတ်လမ်းများ</h2><span class="pill">LIVE</span></div>
     <div id="aiGrid" class="grid"></div>
   </section>
 
   <!-- OFFLINE -->
   <section id="view-offline" class="view">
-    <div class="page-title"><h1>Offline Vault</h1><p>Download ပြီး အင်တာနက်မလိုဘဲ ကြည့်ရန်</p></div>
+    <div class="hud-head">
+      <h1 class="grad-text">AKS OFFLINE VAULT</h1>
+      <p class="muted" style="margin:6px 0 12px">⬇️ အပိုင်း ၂၀၀ ထိ Download ပြီး အင်တာနက်မလိုဘဲ ကြည့်ရန် · 2GB+ သိမ်းနိုင်သည်</p>
+      <div class="row gap wrap">
+        <span class="pill cyan">🔐 PIN Lock</span>
+        <span class="pill ghost">🌐 Website</span>
+        <span class="pill orange">⚡ 2 ခု တပြိုင်နက်</span>
+      </div>
+    </div>
     <div id="offlineLock"></div>
     <div id="offlineBody" class="hidden">
       <div class="card" id="storageCard"></div>
-      <div class="row gap">
-        <button class="btn btn-gold flex1" onclick="openOfflinePicker()">+ Episode ရွေးရန်</button>
+      <div class="card">
+        <b>🖥 Download Server ရွေးရန်</b>
+        <div class="row gap wrap" id="dlServers" style="margin-top:10px">
+          <button class="chip" data-server="1" onclick="setDlServer(1)">Server 1</button>
+          <button class="chip" data-server="2" onclick="setDlServer(2)">Server 2</button>
+          <button class="chip" data-server="3" onclick="setDlServer(3)">Server 3</button>
+          <button class="chip" data-server="4" onclick="setDlServer(4)">Server 4</button>
+        </div>
+      </div>
+      <div class="row gap wrap">
+        <button class="btn btn-green flex1" onclick="openOfflinePicker()">⬇ Episode ရွေးပြီး Download</button>
         <button class="btn btn-ghost" onclick="setOfflinePin()">PIN ပြောင်းရန်</button>
         <button class="btn btn-ghost" onclick="lockOffline()">🔒 Lock</button>
       </div>
@@ -77,7 +143,18 @@
 
   <!-- VIP HUB -->
   <section id="view-vip" class="view">
-    <div class="page-title"><h1>👑 VIP Hub</h1><p>VIP1 / VIP2 — ကြိုက်ရာရွေးပါ</p></div>
+    <div class="page-title center">
+      <p style="letter-spacing:3px;font-weight:900;color:var(--cyan)">PREMIUM STREAMING EXPERIENCE</p>
+      <h1 class="grad-text" style="font-size:34px">👑 AKS VIP CLUB</h1>
+      <p>VIP1 / VIP2 — ကြိုက်ရာရွေးပါ</p>
+    </div>
+    <div class="wait-banner">⏳ ငွေလွှဲပြီး Receipt တင်ပါ — Instant Unlock ဖြင့် ၃–၅ စက္ကန့်အတွင်း စစ်ပေးမည်</div>
+    <div class="card">
+      <div class="feature-row"><div class="fr-ico">🚫</div><div><b>No Pop-up Ads</b><div class="muted">ကြော်ငြာ Pop-up လုံးဝမရှိ</div></div></div>
+      <div class="feature-row"><div class="fr-ico">⚡</div><div><b>High-Speed VIP Server</b><div class="muted">FULL HD 1080p မြန်ဆန်စွာ ကြည့်ရန်</div></div></div>
+      <div class="feature-row"><div class="fr-ico">🔓</div><div><b>Instant Access</b><div class="muted">ပြေစာတင်ပြီး ချက်ချင်း ပွင့်မည်</div></div></div>
+      <div class="feature-row"><div class="fr-ico">⬇️</div><div><b>Offline Save</b><div class="muted">Download ပြီး အင်တာနက်မလိုဘဲ ကြည့်ရန်</div></div></div>
+    </div>
     <div id="myVipStatus" class="card gold-border"></div>
     <div id="plansWrap"></div>
     <p class="muted center">ငွေလွှဲပြီး Receipt ပုံတင်ပါ။ Instant Unlock ဖြင့် ချက်ချင်း စစ်ပေးမည်။</p>
@@ -85,10 +162,25 @@
 
   <!-- HISTORY -->
   <section id="view-history" class="view">
-    <div class="page-title"><h1>History</h1><p>ကြည့်ခဲ့သည်များ — ဆက်ကြည့်ရန်</p></div>
+    <div class="page-title"><h1>◷ History</h1><p>ကြည့်ခဲ့သည်များ — ဆက်ကြည့်ရန်</p></div>
     <div class="row"><button class="btn btn-ghost btn-sm" onclick="clearHistory()">အားလုံး ရှင်းရန်</button></div>
     <div id="historyList"></div>
     <div id="historyEmpty" class="empty hidden">History မရှိသေးပါ။</div>
+    <div class="card center" style="margin-top:26px">
+      <img src="icons/icon-192.png" alt="" style="width:76px;height:76px;border-radius:20px;box-shadow:0 0 24px rgba(255,46,136,.55)">
+      <h2 class="grad-text" style="margin:10px 0 2px">AKS STREAM</h2>
+      <p class="muted">မြန်မာစာတန်းထိုး Donghua & AI Anime</p>
+      <div class="stats-grid">
+        <div class="stat-card"><b>1,000+</b><span>အပိုင်းများ</span></div>
+        <div class="stat-card"><b>1080p</b><span>FULL HD</span></div>
+        <div class="stat-card"><b>VIP</b><span>MEMBERS</span></div>
+      </div>
+      <div class="feature-card" style="text-align:left">
+        <img class="install-icon" src="icons/icon-192.png" alt="">
+        <div class="feature-main"><b>AKS FOUNDER & DEVELOPER</b><p>AKS Content — မြန်မာ Donghua ပရိသတ်များအတွက် စာတန်းထိုးနှင့် Recap များ ဖန်တီးနေပါသည်။</p></div>
+      </div>
+      <p class="muted" style="line-height:1.8">AKS STREAM သည် မြန်မာပရိသတ်များ 2D/3D Donghua နှင့် AI Anime ဇာတ်လမ်းတွဲများကို အရည်အသွေးမြင့် မြန်မာစာတန်းထိုးဖြင့် လွယ်ကူစွာ ကြည့်ရှုနိုင်ရန် ဖန်တီးထားသော App ဖြစ်ပါသည်။</p>
+    </div>
   </section>
 
   <!-- DETAIL -->
@@ -155,8 +247,16 @@
   <button class="modal-x" onclick="closeModal('pickerModal')">✕</button>
   <h2 class="gold-text">Episode ရွေးရန်</h2>
   <p class="muted">Direct link ရှိသော episode များသာ။ အများဆုံး 200 ခု။ <span id="pickCount"></span></p>
+  <div class="row gap wrap" style="margin-bottom:12px">
+    <span class="muted"><b>အမြန်ရွေးရန်:</b></span>
+    <button class="chip" onclick="pickQuick(5)">5 ပိုင်း</button>
+    <button class="chip" onclick="pickQuick(10)">10 ပိုင်း</button>
+    <button class="chip" onclick="pickQuick(50)">50 ပိုင်း</button>
+    <button class="chip" onclick="pickQuick(200)">အားလုံး</button>
+    <button class="chip" onclick="pickClear()">ရှင်းရန်</button>
+  </div>
   <div id="pickerList"></div>
-  <button class="btn btn-gold w100" onclick="confirmPicker()">Download စတင်ရန်</button>
+  <button class="btn btn-green w100" onclick="confirmPicker()">⬇ Download စတင်ရန်</button>
 </div></div>
 
 <!-- GENERIC MODAL -->
