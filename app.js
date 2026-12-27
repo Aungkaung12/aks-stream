@@ -53,6 +53,7 @@ let myDeviceToken = localStorage.getItem('aks_device_token') || '';
 let deviceLockArmed = false, deviceLockUnsub = null;
 let offlineUnlocked = false;
 let deferredInstall = null;
+let currentView = 'home';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -126,6 +127,8 @@ document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', e =
 
 /* ---------- Navigation ---------- */
 function go(view) {
+  currentView = view;
+  if (view === 'owner' || view === 'player') dismissPopup();
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   $('view-' + view).classList.add('active');
   document.querySelectorAll('#bottomNav button').forEach(b => b.classList.toggle('active', b.dataset.nav === view));
@@ -314,26 +317,34 @@ function renderAI() {
 }
 
 /* ---------- Floating recent-purchase popup ---------- */
-let popupShownAt = 0;
+let popupShownAt = 0, popupShowTimer = null, popupHideTimer = null;
+function popupBlocked() {
+  return currentView === 'owner' || currentView === 'player' || isOwner();
+}
 function maybePurchasePopup() {
   const el = $('purchasePopup');
   const userOff = localStorage.getItem('aks_popup_off') === '1';
-  if (settings.showPurchasePopup === false || userOff) { el.classList.add('hidden'); return; }
+  if (settings.showPurchasePopup === false || userOff || popupBlocked()) { el.classList.add('hidden'); return; }
   if (Date.now() - popupShownAt < 90000) return; // infrequent
   const names = ['Aung***','Thiri***','Kyaw***','May***','Zaw***','Nyein***','Htet***'];
   const plans = ['VIP1 Lifetime','VIP2 1 လ','VIP1 5 လ','VIP1+VIP2 Lifetime','VIP2 Lifetime'];
   const mins = 2 + Math.floor(Math.random()*40);
-  setTimeout(() => {
-    if (settings.showPurchasePopup === false || localStorage.getItem('aks_popup_off') === '1') return;
+  clearTimeout(popupShowTimer);
+  popupShowTimer = setTimeout(() => {
+    if (settings.showPurchasePopup === false || localStorage.getItem('aks_popup_off') === '1' || popupBlocked()) return;
     popupShownAt = Date.now();
     el.innerHTML = `👑 <b>${names[Math.floor(Math.random()*names.length)]}</b> က ${plans[Math.floor(Math.random()*plans.length)]} ဝယ်ခဲ့သည် · ${mins} မိနစ်က
       <button class="pp-x" onclick="dismissPopup()">✕</button>
       <div><a href="#" onclick="event.preventDefault();localStorage.setItem('aks_popup_off','1');dismissPopup()" style="color:#9a958a;font-size:11px">ထပ်မပြပါနှင့်</a></div>`;
     el.classList.remove('hidden');
-    setTimeout(() => el.classList.add('hidden'), 8000);
+    clearTimeout(popupHideTimer);
+    popupHideTimer = setTimeout(dismissPopup, 6000);
   }, 12000 + Math.random()*20000);
 }
-function dismissPopup() { $('purchasePopup').classList.add('hidden'); }
+function dismissPopup() {
+  clearTimeout(popupShowTimer); clearTimeout(popupHideTimer);
+  const el = $('purchasePopup'); if (el) el.classList.add('hidden');
+}
 
 /* ---------- Auth: username + password only ---------- */
 function sanitizeUsername(u) { return String(u||'').trim().toLowerCase().replace(/[^a-z0-9._-]/g,''); }
@@ -1068,6 +1079,7 @@ function moveEp(i, dir) {
 function ownerSeries() {
   const rows = allSeries.filter(s => !s.sample);
   $('ownerContent').innerHTML = `
+    <button class="btn btn-gold w100" style="min-height:56px;font-size:16px;font-weight:900;margin-bottom:10px" onclick="goPhoneUpload()">📱 ဖုန်းထဲက Video တိုက်ရိုက်တင်ရန်</button>
     <button class="btn btn-gold w100" onclick="editSeries(null)">+ Series အသစ်</button>
     <div style="height:14px"></div>
     ${rows.map(s=>`<div class="list-item">
@@ -1105,6 +1117,7 @@ function editSeries(id) {
         <option value="0" ${!s.spotlight?'selected':''}>မဟုတ်</option>
         <option value="1" ${s.spotlight?'selected':''}>ဟုတ် ✦</option></select></div>
     </div>
+    <button type="button" class="btn btn-gold w100" style="min-height:52px;font-weight:900;margin-top:14px" onclick="goPhoneUpload()">📱 ဖုန်းထဲက Video တိုက်ရိုက်တင်ရန် (3GB ထိ)</button>
     <div class="sec-head"><h2>Episodes</h2><button class="btn btn-gold btn-sm" onclick="addEp()">+ Episode</button></div>
     <div id="epEditor"></div>
     <div class="row gap"><button class="btn btn-gold flex1" onclick="saveSeries()">💾 Save</button>
@@ -1137,17 +1150,27 @@ async function deleteSeries(id) {
   catch(e) { toast('ဖျက်မရပါ: ' + e.message); }
 }
 
+function goPhoneUpload() {
+  if (!isOwner()) return;
+  dismissPopup();
+  ownerTab('splitter');
+  requestAnimationFrame(() => {
+    const card = $('phoneUploadCard');
+    if (card) card.scrollIntoView({behavior:'smooth', block:'start'});
+  });
+}
+
 /* Episode Splitter */
 let splitterRows = [];
 function ownerSplitter() {
   const rows = allSeries.filter(s=>!s.sample);
-  $('ownerContent').innerHTML = `<div class="card gold-border" style="margin-bottom:16px">
-    <h3 style="margin-top:0">📱 ဖုန်းကနေ Video တိုက်ရိုက်တင်ရန်</h3>
+  $('ownerContent').innerHTML = `<div class="card gold-border" id="phoneUploadCard" style="margin-bottom:16px;border:2px solid var(--gold)">
+    <h3 style="margin-top:0;font-size:20px">📱 ဖုန်းကနေ Video တိုက်ရိုက်တင်ရန်</h3>
+    <button type="button" class="btn btn-gold w100" style="min-height:60px;font-size:17px;font-weight:900" onclick="$('phFile').click()">📱 ဖုန်းထဲက Video ရွေးရန်</button>
     <p class="muted" style="line-height:1.7">ဖုန်းထဲက Video file ကို <b>3GB ထိ</b> တိုက်ရိုက်တင်လို့ရတယ်။ တင်ပြီးရင် Server က အပိုင်းခွဲပြီး တစ်ပိုင်းချင်း Link ပြန်ပေးမယ်။<br>
     ⚠ Internet speed အပေါ် မူတည်တယ် — 3GB ဆို အချိန်အများကြီး ကြာမယ်၊ <b>App ကို ဖွင့်ထားပါ</b>၊ ဖုန်း မပိတ်ပါနဲ့။<br>
     ⚠ တစ်ပိုင်း 200MB အောက် ဖြစ်အောင် မိနစ် ရွေးပါ။</p>
-    <label>Video File ရွေးပါ</label>
-    <input type="file" id="phFile" accept="video/*" onchange="onPhoneFileChange()">
+    <input type="file" id="phFile" accept="video/*" class="hidden" onchange="onPhoneFileChange()">
     <div id="phFileInfo" class="muted" style="margin-top:6px"></div>
     <div class="form-grid">
       <div><label>တစ်ပိုင်း မိနစ်</label><input id="phMinutes" type="number" min="1" max="120" value="10"></div>
@@ -1608,7 +1631,8 @@ $('installBtn').addEventListener('click', installApp);
 if (localStorage.getItem('aks_theme') === 'light') document.body.classList.add('light');
 setDlServer(Number(localStorage.getItem('aks_dl_server') || 1), true);
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(e=>console.warn('sw',e)));
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', {updateViaCache:'none'})
+    .then(reg => reg.update()).catch(e=>console.warn('sw',e)));
 }
 listenSettings();
 listenSeries();

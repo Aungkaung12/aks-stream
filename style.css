@@ -247,10 +247,10 @@ input[type=file]{padding:11px 14px;font-size:13.5px;color:var(--muted)}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(112px + env(safe-area-inset-bottom));z-index:150;
   background:#1c1c2c;border:1px solid var(--border2);color:var(--text);padding:13px 20px;border-radius:16px;
   font-weight:700;font-size:14px;box-shadow:var(--shadow);max-width:90vw;text-align:center}
-#purchasePopup{position:fixed;left:14px;bottom:calc(108px + env(safe-area-inset-bottom));z-index:55;
-  background:rgba(20,20,32,.96);border:1px solid var(--border2);border-radius:16px;
-  padding:13px 38px 13px 15px;font-size:13px;line-height:1.55;max-width:min(300px,calc(100vw - 28px));
-  box-shadow:var(--shadow);animation:up .4s ease}
+#purchasePopup{position:fixed;left:12px;bottom:calc(96px + env(safe-area-inset-bottom));z-index:55;
+  background:rgba(20,20,32,.96);border:1px solid var(--border2);border-radius:14px;
+  padding:10px 34px 10px 12px;font-size:12px;line-height:1.45;max-width:min(250px,calc(100vw - 24px));
+  box-shadow:var(--shadow);animation:up .4s ease;pointer-events:auto}
 #purchasePopup b{color:#ff8ac2}
 #purchasePopup .pp-x{position:absolute;top:6px;right:8px;background:none;border:none;color:var(--faint);cursor:pointer;font-size:15px}
 
