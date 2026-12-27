@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="description" content="AKS STREAM — Donghua, AI Anime, VIP">
+<title>AKS STREAM</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="splash"><div class="splash-logo">AKS</div><div class="splash-sub">STREAM</div><div class="loader"></div></div>
+
+<header id="topbar">
+  <div class="brand" onclick="go('home')"><span class="brand-mark">AKS</span><span class="brand-name">STREAM</span></div>
+  <div class="top-actions">
+    <button id="installBtn" class="icon-btn hidden" title="Install">⬇</button>
+    <button class="icon-btn" onclick="toggleSearch()" title="Search">⌕</button>
+    <button id="ownerBtn" class="icon-btn gold hidden" onclick="go('owner')" title="Owner">♛</button>
+    <button id="authBtn" class="btn btn-gold btn-sm" onclick="openAuth()">ဝင်ရန်</button>
+  </div>
+</header>
+<div id="searchBar" class="hidden"><input id="searchInput" placeholder="ဇာတ်ကား ရှာရန်..." oninput="renderHome()"></div>
+<div id="adBanner" class="hidden"></div>
+
+<main id="app">
+  <!-- HOME -->
+  <section id="view-home" class="view active">
+    <div class="toggle-wrap">
+      <button id="togDonghua" class="toggle active" onclick="setHomeMode('donghua')">2D / 3D Donghua</button>
+      <button id="togAI" class="toggle" onclick="setHomeMode('ai')">AI Anime</button>
+    </div>
+    <div id="spotlight"></div>
+    <div class="sec-head"><h2>✦ ဒီအပတ် အသစ်များ</h2><span>Weekly</span></div>
+    <div id="weeklyRow" class="hrow"></div>
+    <div class="sec-head"><h2>🏆 Top 20</h2><span>Views</span></div>
+    <div id="topGrid" class="grid"></div>
+    <div class="sec-head"><h2>အားလုံး</h2><span id="allCount"></span></div>
+    <div id="homeGrid" class="grid"></div>
+  </section>
+
+  <!-- AI -->
+  <section id="view-ai" class="view">
+    <div class="page-title"><h1>AI Anime</h1><p>AI ဖြင့် ဖန်တီးထားသော Anime များ</p></div>
+    <div id="aiGrid" class="grid"></div>
+  </section>
+
+  <!-- OFFLINE -->
+  <section id="view-offline" class="view">
+    <div class="page-title"><h1>Offline Vault</h1><p>Download ပြီး အင်တာနက်မလိုဘဲ ကြည့်ရန်</p></div>
+    <div id="offlineLock"></div>
+    <div id="offlineBody" class="hidden">
+      <div class="card" id="storageCard"></div>
+      <div class="row gap">
+        <button class="btn btn-gold flex1" onclick="openOfflinePicker()">+ Episode ရွေးရန်</button>
+        <button class="btn btn-ghost" onclick="setOfflinePin()">PIN ပြောင်းရန်</button>
+        <button class="btn btn-ghost" onclick="lockOffline()">🔒 Lock</button>
+      </div>
+      <div class="sec-head"><h2>Download Queue</h2><span id="queueCount"></span></div>
+      <div id="queueList"></div>
+      <div class="sec-head"><h2>သိမ်းထားသည်များ</h2><span id="offlineCount"></span></div>
+      <div id="offlineList"></div>
+    </div>
+  </section>
+
+  <!-- SAVED -->
+  <section id="view-saved" class="view">
+    <div class="page-title"><h1>Saved</h1><p>မှတ်ထားသော ဇာတ်ကားများ</p></div>
+    <div id="savedGrid" class="grid"></div>
+    <div id="savedEmpty" class="empty hidden">မရှိသေးပါ။ ဇာတ်ကားတစ်ခုဖွင့်ပြီး ☆ Saved နှိပ်ပါ။</div>
+  </section>
+
+  <!-- VIP HUB -->
+  <section id="view-vip" class="view">
+    <div class="page-title"><h1>👑 VIP Hub</h1><p>VIP1 / VIP2 — ကြိုက်ရာရွေးပါ</p></div>
+    <div id="myVipStatus" class="card gold-border"></div>
+    <div id="plansWrap"></div>
+    <p class="muted center">ငွေလွှဲပြီး Receipt ပုံတင်ပါ။ Instant Unlock ဖြင့် ချက်ချင်း စစ်ပေးမည်။</p>
+  </section>
+
+  <!-- HISTORY -->
+  <section id="view-history" class="view">
+    <div class="page-title"><h1>History</h1><p>ကြည့်ခဲ့သည်များ — ဆက်ကြည့်ရန်</p></div>
+    <div class="row"><button class="btn btn-ghost btn-sm" onclick="clearHistory()">အားလုံး ရှင်းရန်</button></div>
+    <div id="historyList"></div>
+    <div id="historyEmpty" class="empty hidden">History မရှိသေးပါ။</div>
+  </section>
+
+  <!-- DETAIL -->
+  <section id="view-detail" class="view"><div id="detailWrap"></div></section>
+
+  <!-- PLAYER -->
+  <section id="view-player" class="view"><div id="playerWrap"></div></section>
+
+  <!-- OWNER -->
+  <section id="view-owner" class="view">
+    <div class="page-title"><h1>♛ Owner Panel</h1><p>Series, Episodes, Settings, Users, Orders</p></div>
+    <div class="tabs" id="ownerTabs">
+      <button class="tab active" data-otab="series" onclick="ownerTab('series')">Series</button>
+      <button class="tab" data-otab="splitter" onclick="ownerTab('splitter')">Splitter</button>
+      <button class="tab" data-otab="settings" onclick="ownerTab('settings')">Settings</button>
+      <button class="tab" data-otab="users" onclick="ownerTab('users')">Users</button>
+      <button class="tab" data-otab="orders" onclick="ownerTab('orders')">Orders</button>
+      <button class="tab" data-otab="logs" onclick="ownerTab('logs')">Payment Logs</button>
+    </div>
+    <div id="ownerContent"></div>
+  </section>
+</main>
+
+<nav id="bottomNav">
+  <button data-nav="home" class="active" onclick="go('home')"><span>⌂</span>Home</button>
+  <button data-nav="ai" onclick="go('ai')"><span>✦</span>AI</button>
+  <button data-nav="offline" onclick="go('offline')"><span>⬇</span>Offline</button>
+  <button data-nav="saved" onclick="go('saved')"><span>☆</span>Saved</button>
+  <button data-nav="vip" onclick="go('vip')"><span>👑</span>VIP Hub</button>
+  <button data-nav="history" onclick="go('history')"><span>◷</span>History</button>
+</nav>
+
+<div id="purchasePopup" class="hidden"></div>
+<div id="toast" class="hidden"></div>
+
+<!-- AUTH MODAL -->
+<div id="authModal" class="modal hidden"><div class="modal-box">
+  <button class="modal-x" onclick="closeModal('authModal')">✕</button>
+  <h2 class="gold-text">AKS STREAM</h2>
+  <div class="tabs"><button id="tabLogin" class="tab active" onclick="authTab('login')">ဝင်ရန်</button><button id="tabRegister" class="tab" onclick="authTab('register')">အကောင့်ဖွင့်ရန်</button></div>
+  <label>Username</label><input id="authUser" autocomplete="username" placeholder="username">
+  <label>Password (အနည်းဆုံး 6 လုံး)</label><input id="authPass" type="password" autocomplete="current-password" placeholder="••••••">
+  <p id="authErr" class="err"></p>
+  <button id="authSubmit" class="btn btn-gold w100" onclick="submitAuth()">ဝင်ရန်</button>
+  <button id="logoutBtn" class="btn btn-ghost w100 hidden" onclick="logout()">Logout</button>
+  <p class="muted center" id="authWho"></p>
+</div></div>
+
+<!-- CHECKOUT MODAL -->
+<div id="checkoutModal" class="modal hidden"><div class="modal-box">
+  <button class="modal-x" onclick="closeModal('checkoutModal')">✕</button>
+  <h2 id="coTitle" class="gold-text">VIP</h2>
+  <div class="tabs"><button id="coKpay" class="tab active" onclick="coMethod('kpay')">KPay</button><button id="coWave" class="tab" onclick="coMethod('wave')">Wave</button></div>
+  <div id="coPayInfo" class="card"></div>
+  <label>ငွေလွှဲသူ အမည် (Sender Name)</label><input id="coSender" placeholder="အမည်">
+  <label>Receipt ပုံ</label><input id="coReceipt" type="file" accept="image/*" onchange="previewReceipt(event)">
+  <img id="coPreview" class="hidden receipt-preview" alt="">
+  <p id="coErr" class="err"></p>
+  <button id="coSubmit" class="btn btn-gold w100" onclick="submitCheckout()">⚡ Instant Unlock</button>
+</div></div>
+
+<!-- OFFLINE PICKER MODAL -->
+<div id="pickerModal" class="modal hidden"><div class="modal-box wide">
+  <button class="modal-x" onclick="closeModal('pickerModal')">✕</button>
+  <h2 class="gold-text">Episode ရွေးရန်</h2>
+  <p class="muted">Direct link ရှိသော episode များသာ။ အများဆုံး 200 ခု။ <span id="pickCount"></span></p>
+  <div id="pickerList"></div>
+  <button class="btn btn-gold w100" onclick="confirmPicker()">Download စတင်ရန်</button>
+</div></div>
+
+<!-- GENERIC MODAL -->
+<div id="genericModal" class="modal hidden"><div class="modal-box wide">
+  <button class="modal-x" onclick="closeModal('genericModal')">✕</button>
+  <div id="genericContent"></div>
+</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

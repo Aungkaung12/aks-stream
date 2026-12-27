@@ -1,0 +1,123 @@
+rules_version = '2';
+
+// AKS STREAM Firestore security rules.
+//
+// Trust model:
+// - The backend (Firebase Admin SDK) bypasses these rules and is the only
+//   writer of VIP entitlements, order status and payment_logs.
+// - Clients may read the catalogue, manage their own profile fields
+//   (never vip1Until/vip2Until), claim a username and create/read their
+//   own orders.
+// - The owner account (by Firebase uid) can do everything from the
+//   Owner Panel.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner() {
+      return signedIn()
+        && request.auth.uid == 'kTcW3psTxAbiovhTIfdSVI7XR8Q2';
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // A VIP expiry field is acceptable on client create only when absent
+    // or zero (no entitlement). Any real expiry must come from the
+    // backend or the owner.
+    function vipFieldCreateOk(data, field) {
+      return !(field in data) || data[field] == 0;
+    }
+
+    // On update the field must stay exactly as it was. If it did not
+    // exist before, it may only appear as 0.
+    function vipFieldUpdateOk(field) {
+      return (
+        (!(field in resource.data) && !(field in request.resource.data))
+        || (!(field in resource.data)
+            && field in request.resource.data
+            && request.resource.data[field] == 0)
+        || (field in resource.data
+            && field in request.resource.data
+            && request.resource.data[field] == resource.data[field])
+      );
+    }
+
+    // ---- Catalogue: public read, owner-only write -------------------
+    match /series/{seriesId} {
+      allow read: if true;
+      allow write: if isOwner();
+
+      match /{subPath=**} {
+        allow read: if true;
+        allow write: if isOwner();
+      }
+    }
+
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isOwner();
+
+      match /{subPath=**} {
+        allow read: if true;
+        allow write: if isOwner();
+      }
+    }
+
+    // ---- Users: own profile, VIP fields locked ----------------------
+    match /users/{uid} {
+      allow read: if isOwner() || isSelf(uid);
+
+      allow create: if isOwner()
+        || (isSelf(uid)
+            && vipFieldCreateOk(request.resource.data, 'vip1Until')
+            && vipFieldCreateOk(request.resource.data, 'vip2Until'));
+
+      // Clients may change profile fields such as username and
+      // activeDeviceToken, but vip1Until/vip2Until must be untouched.
+      allow update: if isOwner()
+        || (isSelf(uid)
+            && vipFieldUpdateOk('vip1Until')
+            && vipFieldUpdateOk('vip2Until'));
+
+      allow delete: if isOwner();
+    }
+
+    // ---- Usernames: public lookup, claim once -----------------------
+    match /usernames/{username} {
+      allow get: if true;
+      allow list: if isOwner();
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isOwner();
+    }
+
+    // ---- Orders: create/read own, owner manages status --------------
+    match /orders/{orderId} {
+      allow create: if isOwner()
+        || (signedIn()
+            && request.resource.data.uid == request.auth.uid
+            && (!('status' in request.resource.data)
+                || request.resource.data.status == 'pending'));
+      allow read: if isOwner()
+        || (signedIn() && resource.data.uid == request.auth.uid);
+      allow update, delete: if isOwner();
+    }
+
+    // ---- Payment logs: backend-only, owner may inspect --------------
+    match /payment_logs/{txId} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+
+    // ---- Everything else: denied ------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
